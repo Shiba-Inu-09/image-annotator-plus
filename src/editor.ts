@@ -1,9 +1,9 @@
 import { App, Component, Modal, Notice, TFile, normalizePath } from "obsidian";
 import { bounds, clamp, clone, defaults, DrawTool, drawItem, hitTest, Item, ItemType, moveItem, Point, Preferences, Tool } from "./model";
-import { hash, imageData, Layer, PictureEdit, readDocument, SIDECAR, writeDocument } from "./storage";
+import { hash, imageData, Layer, pictureIds, PictureEdit, readDocument, SIDECAR, writeDocument } from "./storage";
 import { chooseEmbeds, EmbedContext, refreshImages, replaceEmbeds } from "./embeds";
 import { canCopyFiles, copyFileToClipboard, stageClipboardFile } from "./clipboard";
-import { confirmDiscard, iconButton, makeResizable, PictureModal, promptValue, Size, tr } from "./ui";
+import { confirmDiscard, iconButton, innerBadges, makeResizable, PictureModal, promptValue, Size, tr } from "./ui";
 
 export interface EditorHost {
   preferences: Preferences;
@@ -37,6 +37,9 @@ export interface NestedSource {
   title: string;
   baseImage: string;
   items: Item[];
+  // The pictures already pasted inside this one, and the editable sources of those that were annotated.
+  assets: Iterable<[string, string]>;
+  layers: Iterable<[string, Layer]>;
   save(result: PictureEdit): void | Promise<void>;
   closed?(): void;
 }
@@ -73,6 +76,8 @@ export class ImageAnnotatorModal extends Modal {
   private past: Item[][] = [];
   private future: Item[][] = [];
   private savedState = "[]";
+  // A picture inside a pasted picture was annotated: nothing on this image changed, but there is something to save.
+  private innerChanged = false;
   private selected = -1;
   private tool: Tool = "rect";
   private prefs: Preferences = { ...defaults };
@@ -166,6 +171,8 @@ export class ImageAnnotatorModal extends Modal {
       this.canvas.width = this.image.naturalWidth; this.canvas.height = this.image.naturalHeight;
       this.baseImage = this.nested.baseImage;
       this.items = clone(this.nested.items);
+      for (const [id, data] of this.nested.assets) this.assetData.set(id, data);
+      for (const [id, layer] of this.nested.layers) this.layers.set(id, layer);
       this.savedState = JSON.stringify(this.items);
       this.ready = true;
       this.fit(); this.refresh(); this.stage.focus();
@@ -224,7 +231,7 @@ export class ImageAnnotatorModal extends Modal {
       });
       button.dataset.tool = tool;
     }
-    if (!this.nested) iconButton(group, "image-plus", tr("粘贴图片", "Paste image"), () => void this.pasteFromClipboard());
+    iconButton(group, "image-plus", tr("粘贴图片", "Paste image"), () => void this.pasteFromClipboard());
     const settings = this.toolbar.createDiv({ cls: "vf-ia-settings-group" });
     for (const color of ["#e11d48", "#facc15", "#16a34a", "#2563eb", "#111111", "#ffffff"]) {
       const swatch = settings.createEl("button", { cls: "vf-ia-swatch", attr: { type: "button", title: color, "aria-label": color } });
@@ -467,7 +474,7 @@ export class ImageAnnotatorModal extends Modal {
     void this.addSticker(file);
   };
 
-  private canPaste(): boolean { return !this.nested && this.ready && !this.busy && !this.drag && !this.prompting && !this.closing && !this.closed; }
+  private canPaste(): boolean { return this.ready && !this.busy && !this.drag && !this.prompting && !this.closing && !this.closed; }
 
   private async pasteFromClipboard(): Promise<void> {
     if (!this.canPaste()) return;
@@ -540,24 +547,39 @@ export class ImageAnnotatorModal extends Modal {
     const data = this.assetData.get(item.image ?? ""), index = this.items.indexOf(item);
     if (!data) return;
     this.prompting = true;
-    new PictureModal(this.app, item.text ?? "", data, () => { this.prompting = false; }, () => this.annotatePicture(index)).open();
+    const source = { asset: (id: string) => this.assetData.get(id), items: (id: string) => this.layers.get(id)?.items, annotate: (parent: string, inner: number) => this.annotatePicture(parent, inner) };
+    const viewer: PictureModal = new PictureModal(this.app, item.text ?? "", data, () => { this.prompting = false; }, () => this.annotatePicture(null, index),
+      innerBadges(this.app, item.image ?? "", source, () => viewer.close()));
+    viewer.open();
   }
 
-  // Opens the pasted picture in an editor of its own. Saving there swaps the badge to the annotated picture, as one undo step.
-  private annotatePicture(index: number): void {
-    const badge = this.items[index], id = badge?.image ?? "", data = this.assetData.get(id);
-    if (!badge || !data || this.closed) return;
+  // Opens a pasted picture in an editor of its own: the badge at index on this image (parent null), or inside the
+  // annotated picture with the id parent. Saving there swaps the badge to the annotated picture; for a badge on
+  // this image that is one undo step.
+  private annotatePicture(parent: string | null, index: number): void {
+    const list = (): Item[] | undefined => parent === null ? this.items : this.layers.get(parent)?.items;
+    const badge = list()?.[index], id = badge?.image ?? "", data = this.assetData.get(id);
+    if (badge?.type !== "image" || !data || this.closed) return;
     const layer = this.layers.get(id) ?? { baseImage: data, items: [] };
     this.prompting = true;
     new ImageAnnotatorModal(this.app, this.file, null, this.host, {
-      title: badge.text ?? "", baseImage: layer.baseImage, items: layer.items,
+      title: badge.text ?? "", baseImage: layer.baseImage, items: layer.items, assets: this.assetData, layers: this.layers,
       save: result => {
-        if (result.id === id || this.items[index]?.image !== id) return;
+        if (list()?.[index]?.image !== id) return;
+        for (const [inner, picture] of Object.entries(result.assets)) this.assetData.set(inner, picture);
+        for (const [inner, source] of Object.entries(result.layers)) this.layers.set(inner, source);
         this.assetData.set(result.id, result.data);
         if (result.items.length) this.layers.set(result.id, { baseImage: result.baseImage, items: result.items });
-        const before = clone(this.items);
-        this.items[index] = { ...this.items[index], image: result.id };
-        this.commit(before);
+        if (parent === null && result.id !== id) {
+          const before = clone(this.items);
+          this.items[index] = { ...this.items[index], image: result.id };
+          this.commit(before);
+          return;
+        }
+        // The picture the badge is in looks the same whatever the badge holds, so it keeps its id.
+        const outer = parent === null ? undefined : this.layers.get(parent);
+        if (parent !== null && outer) this.layers.set(parent, { baseImage: outer.baseImage, items: outer.items.map((item, i) => i === index ? { ...item, image: result.id } : item) });
+        this.innerChanged = true;
       },
       closed: () => { this.prompting = false; if (!this.closed) this.refresh(); }
     }).open();
@@ -593,7 +615,7 @@ export class ImageAnnotatorModal extends Modal {
     if (!this.future.length || this.busy || this.drag) return;
     this.past.push(clone(this.items)); this.items = this.future.pop()!; this.selected = -1; this.recent = -1; this.refresh();
   }
-  private dirty(): boolean { return JSON.stringify(this.items) !== this.savedState; }
+  private dirty(): boolean { return this.innerChanged || JSON.stringify(this.items) !== this.savedState; }
   private setPan(value: boolean): void {
     this.spaceDown = value; this.stage.toggleClass("is-panning", value || this.panMode);
     this.panButton.setAttribute("aria-pressed", String(this.panMode)); this.panButton.toggleClass("is-active", this.panMode);
@@ -698,14 +720,23 @@ export class ImageAnnotatorModal extends Modal {
     return normalizePath(path);
   }
 
+  // The pictures the current items use, at any depth, with the editable sources of the annotated ones.
+  private pictures(): { assets: Record<string, string>; layers: Record<string, Layer> } {
+    const ids = [...pictureIds(this.items, id => this.layers.get(id))];
+    return {
+      assets: Object.fromEntries(ids.flatMap(id => this.assetData.has(id) ? [[id, this.assetData.get(id)!] as const] : [])),
+      layers: Object.fromEntries(ids.flatMap(id => this.layers.has(id) ? [[id, this.layers.get(id)!] as const] : []))
+    };
+  }
+
   private async save(): Promise<void> {
     if (!this.ready || this.busy || this.drag || this.prompting) return;
     this.busy = true; this.refresh();
     if (this.nested) {
       try {
         const data = this.flatten().toDataURL("image/png");
-        await this.nested.save({ id: await hash(new TextEncoder().encode(data).buffer), data, baseImage: this.baseImage, items: clone(this.items) });
-        this.savedState = JSON.stringify(this.items);
+        await this.nested.save({ id: await hash(new TextEncoder().encode(data).buffer), data, baseImage: this.baseImage, items: clone(this.items), ...this.pictures() });
+        this.savedState = JSON.stringify(this.items); this.innerChanged = false;
         this.closed = true; super.close();
       } catch (error) {
         console.error("Image Annotator: picture save failed", error);
@@ -723,10 +754,9 @@ export class ImageAnnotatorModal extends Modal {
       const bytes = await (await this.png()).arrayBuffer();
       const outputHash = await hash(bytes);
       // Only pictures still on the canvas are written; ones removed or undone stay in memory for redo.
-      const used = this.items.flatMap(item => item.type === "image" && item.image ? [[item.image, this.assetData.get(item.image)!] as const] : []);
-      const layers = used.flatMap(([id]) => this.layers.has(id) ? [[id, this.layers.get(id)!] as const] : []);
-      const target = await writeDocument(this.app, targetPath, bytes, { version: 1, baseImage: this.baseImage, sourcePath: this.sourcePath, outputHash, items: clone(this.items), ...(used.length ? { assets: Object.fromEntries(used) } : {}), ...(layers.length ? { layers: Object.fromEntries(layers) } : {}) }, targetPath === this.file.path ? this.originalHash : null);
-      this.savedState = JSON.stringify(this.items);
+      const { assets, layers } = this.pictures();
+      const target = await writeDocument(this.app, targetPath, bytes, { version: 1, baseImage: this.baseImage, sourcePath: this.sourcePath, outputHash, items: clone(this.items), ...(Object.keys(assets).length ? { assets } : {}), ...(Object.keys(layers).length ? { layers } : {}) }, targetPath === this.file.path ? this.originalHash : null);
+      this.savedState = JSON.stringify(this.items); this.innerChanged = false;
       this.file = target; this.initialPath = target.path; this.originalHash = outputHash;
       if (refs.length && this.embedContext) {
         try { await replaceEmbeds(this.app, this.embedContext.note, target, refs); }

@@ -1,8 +1,14 @@
-# Image Annotator
+# Image Annotator Plus
 
 English | [简体中文](README.zh-CN.md)
 
-Image Annotator adds a focused annotation workspace to Obsidian. Open an image
+Image Annotator Plus is based on
+[Image Annotator](https://github.com/AdlinZ/obsidian-image-annotator) by AdlinZ and
+is installed as a separate plugin. It keeps the same annotation files and adds
+pasted pictures (also inside one another), adjusting shapes after drawing, and a
+resizable editor window.
+
+Image Annotator Plus adds a focused annotation workspace to Obsidian. Open an image
 from its context menu, add visual notes, and save a flattened PNG beside the
 source file.
 
@@ -60,7 +66,7 @@ files. Animated images are flattened to the frame displayed when opened.
 
 ## Privacy
 
-Image Annotator works entirely inside your vault. It does not use the network,
+Image Annotator Plus works entirely inside your vault. It does not use the network,
 collect telemetry, or access files outside the vault. **Copy file** asks the
 operating system (PowerShell on Windows, `osascript` on macOS) to place the file
 on the clipboard.
@@ -80,10 +86,10 @@ Download `main.js`, `manifest.json`, and `styles.css` from the latest release
 and place them in:
 
 ```text
-<vault>/.obsidian/plugins/image-annotator/
+<vault>/.obsidian/plugins/image-annotator-plus/
 ```
 
-Reload Obsidian and enable **Image Annotator** under Community plugins.
+Reload Obsidian and enable **Image Annotator Plus** under Community plugins.
 
 ## Development
 
@@ -101,4 +107,4 @@ and desktop/mobile layouts. QA screenshots are written to `work/qa/`.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Based on Image Annotator, copyright (c) 2026 AdlinZ.

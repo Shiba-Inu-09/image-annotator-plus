@@ -3,7 +3,7 @@ import { ImageAnnotatorModal } from "./editor";
 import { EmbedContext } from "./embeds";
 import { defaults, DrawTool, drawTool, hitTest, Item, Point, preferences, Preferences } from "./model";
 import { parseDocument, replacePicture, SIDECAR } from "./storage";
-import { PictureModal, size, Size, tr } from "./ui";
+import { innerBadges, PictureModal, size, Size, tr } from "./ui";
 
 interface ImageConverterMenuOwner { addAnnotateImageMenuItem: (...args: unknown[]) => unknown }
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp"]);
@@ -28,6 +28,8 @@ export default class ImageAnnotatorPlugin extends Plugin {
   // the editor may move the image when the press puts the cursor on it.
   private press: (Spot & { time: number }) | null = null;
   private opening = false;
+  // The image in a note that shows a hand because the pointer is over one of its badges.
+  private hovered: HTMLElement | null = null;
   private opened = 0;
   private measure: CanvasRenderingContext2D | null = null;
   // Badge positions per annotation file, read when the pointer first reaches the image so a press can be judged at once.
@@ -49,6 +51,8 @@ export default class ImageAnnotatorPlugin extends Plugin {
     }));
     // A picture badge on an annotated image opens from the note itself, on a click.
     for (const name of GUARDED) this.registerDomEvent(window, name, event => this.guardBadge(event), true);
+    this.registerDomEvent(window, "pointermove", event => this.hoverBadge(event), true);
+    this.register(() => this.hovered?.toggleClass("vf-ia-on-badge", false));
     this.registerDomEvent(document, "contextmenu", event => {
       const image = this.resolveImageElement(event.target);
       if (!image) return;
@@ -198,6 +202,16 @@ export default class ImageAnnotatorPlugin extends Plugin {
     return ctx ? [...list].reverse().find(badge => hitTest(badge.item, spot.p, ctx, spot.tolerance)) : undefined;
   }
 
+  // Over a badge the pointer becomes a hand, as a click there opens the picture.
+  private hoverBadge(event: MouseEvent): void {
+    const spot = this.spot(event), list = spot ? this.badgesOf(spot.file) : [];
+    const image = spot && Array.isArray(list) && this.badgeAt(list, spot) ? this.resolveImageElement(event.target) : null;
+    if (image === this.hovered) return;
+    this.hovered?.toggleClass("vf-ia-on-badge", false);
+    image?.toggleClass("vf-ia-on-badge", true);
+    this.hovered = image;
+  }
+
   private guardBadge(event: MouseEvent): void {
     const spot = this.spot(event);
     if (event.type === "click") {
@@ -234,19 +248,23 @@ export default class ImageAnnotatorPlugin extends Plugin {
       if (!badge || !(sidecar instanceof TFile)) return;
       const saved = parseDocument(await this.app.vault.read(sidecar)), item = saved.items[badge.index], id = item?.image ?? "", data = saved.assets?.[id];
       if (item?.type !== "image" || !data) return;
-      const title = item.text ?? "", layer = saved.layers?.[id] ?? { baseImage: data, items: [] };
-      new PictureModal(this.app, title, data, () => undefined, () => {
+      // Only the annotation file changes: the image in the note still shows the same badge.
+      const annotate = (parent: string | null, index: number): void => {
+        const inside = parent === null ? item : saved.layers?.[parent]?.items[index], picture = inside?.image ?? "", shown = saved.assets?.[picture];
+        if (!inside || !shown) return;
+        const layer = saved.layers?.[picture] ?? { baseImage: shown, items: [] };
         new ImageAnnotatorModal(this.app, spot.file, null, this, {
-          title, baseImage: layer.baseImage, items: layer.items,
-          // Only the annotation file changes: the image in the note still shows the same badge.
+          title: inside.text ?? "", baseImage: layer.baseImage, items: layer.items, assets: Object.entries(saved.assets ?? {}), layers: Object.entries(saved.layers ?? {}),
           save: async result => {
-            if (result.id === id) return;
-            await this.app.vault.process(sidecar, text => JSON.stringify(replacePicture(parseDocument(text), badge.index, id, result)));
+            await this.app.vault.process(sidecar, text => JSON.stringify(replacePicture(parseDocument(text), parent, index, picture, result)));
             this.badges.delete(sidecar.path);
             new Notice(tr("贴图标注已保存", "Picture annotations saved"));
           }
         }).open();
-      }).open();
+      };
+      const source = { asset: (inner: string) => saved.assets?.[inner], items: (inner: string) => saved.layers?.[inner]?.items, annotate };
+      const viewer: PictureModal = new PictureModal(this.app, item.text ?? "", data, () => undefined, () => annotate(null, badge.index), innerBadges(this.app, id, source, () => viewer.close()));
+      viewer.open();
     } catch (error) {
       console.error("Image Annotator: could not open the picture", error);
       new Notice(tr("无法打开这张贴图：标注文件已变化或损坏。", "Could not open this picture: the annotation file changed or is invalid."));

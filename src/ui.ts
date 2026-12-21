@@ -1,4 +1,5 @@
-import { getLanguage, Modal, App, setIcon } from "obsidian";
+import { getLanguage, Menu, Modal, App, setIcon } from "obsidian";
+import { hitTest, Item } from "./model";
 
 export function tr(zh: string, en: string): string { return getLanguage().toLowerCase().startsWith("zh") ? zh : en; }
 export function iconButton(parent: HTMLElement, icon: string, title: string, action: () => void): HTMLButtonElement {
@@ -128,9 +129,37 @@ export function promptValue(app: App, initial = "", mode: ValueMode = "text"): P
   return new Promise(resolve => new ValueModal(app, initial, mode, resolve).open());
 }
 
-// Shows a pasted picture at a readable size; clicking it switches between fitting the window and its real size.
+// Where the pictures behind badges are found: the picture itself and, if it was annotated, what was put on it.
+// annotate opens the editor on the badge at that place among the items of the annotated picture with the id parent.
+export interface PictureSource { asset(id: string): string | undefined; items(id: string): Item[] | undefined; annotate?: (parent: string, index: number) => void }
+// Given a place on a picture (in its own pixels), the badge there, if any: how to view and to annotate its picture.
+export interface FoundBadge { title: string; open(): void; annotate?: () => void }
+export type BadgeFinder = (x: number, y: number, tolerance: number) => FoundBadge | null;
+
+// Finds the badges pasted inside the picture with this id; a click on one shows its picture, and so on inwards.
+// Annotating one of them first closes every viewer on the way to it (closeOuter closes the ones outside this one).
+export function innerBadges(app: App, id: string, source: PictureSource, closeOuter: () => void): BadgeFinder | undefined {
+  const badges = (source.items(id) ?? []).map((item, index) => ({ item, index })).filter(({ item }) => item.type === "image" && !!source.asset(item.image ?? ""));
+  if (!badges.length) return undefined;
+  const measure = createEl("canvas").getContext("2d")!;
+  return (x, y, tolerance) => {
+    const found = [...badges].reverse().find(({ item }) => hitTest(item, { x, y }, measure, tolerance));
+    if (!found) return null;
+    const inner = found.item.image ?? "", title = found.item.text ?? "", annotate = source.annotate && ((): void => { closeOuter(); source.annotate?.(id, found.index); });
+    return {
+      title, annotate,
+      open: () => {
+        const viewer: PictureModal = new PictureModal(app, title, source.asset(inner)!, () => undefined, annotate, innerBadges(app, inner, source, () => { viewer.close(); closeOuter(); }));
+        viewer.open();
+      }
+    };
+  };
+}
+
+// Shows a pasted picture at a readable size; clicking it switches between fitting the window and its real size,
+// and clicking a badge pasted inside it shows that badge's picture.
 export class PictureModal extends Modal {
-  constructor(app: App, private titleText: string, private src: string, private closed: () => void, private annotate?: () => void) { super(app); }
+  constructor(app: App, private titleText: string, private src: string, private closed: () => void, private annotate?: () => void, private badges?: BadgeFinder) { super(app); }
   onOpen(): void {
     this.modalEl.addClass("vf-ia-viewer");
     // A badge opens on one click; the second click of a habitual double-click must not close or zoom the viewer.
@@ -142,8 +171,27 @@ export class PictureModal extends Modal {
     makeDraggable(this);
     const frame = this.contentEl.createDiv({ cls: "vf-ia-viewer-frame" });
     const picture = frame.createEl("img", { attr: { src: this.src, alt: this.titleText } });
-    picture.addEventListener("click", () => frame.toggleClass("is-actual", !frame.classList.contains("is-actual")));
+    const badgeAt = (event: MouseEvent): FoundBadge | null => {
+      const box = picture.getBoundingClientRect(), scale = picture.naturalWidth / Math.max(1, box.width);
+      return this.badges?.((event.clientX - box.left) * scale, (event.clientY - box.top) * picture.naturalHeight / Math.max(1, box.height), 4 * scale) ?? null;
+    };
+    picture.addEventListener("mousemove", event => picture.toggleClass("vf-ia-on-badge", !!badgeAt(event)));
+    picture.addEventListener("click", event => {
+      const badge = badgeAt(event);
+      if (badge) badge.open(); else frame.toggleClass("is-actual", !frame.classList.contains("is-actual"));
+    });
     const annotate = this.annotate;
+    // Right-click offers what the button below does, and the same for a badge under the pointer.
+    this.contentEl.addEventListener("contextmenu", event => {
+      const badge = event.target === picture ? badgeAt(event) : null, menu = new Menu(), name = badge?.title ? `「${badge.title}」` : "";
+      if (badge) menu.addItem(item => item.setTitle(tr(`查看贴图${name}`, `View pasted picture ${badge.title}`.trim())).setIcon("image").onClick(() => badge.open()));
+      const inner = badge?.annotate;
+      if (inner) menu.addItem(item => item.setTitle(tr(`标注贴图${name}`, `Annotate pasted picture ${badge.title}`.trim())).setIcon("square-dashed").onClick(inner));
+      if (annotate) menu.addItem(item => item.setTitle(tr("标注这张图片", "Annotate this picture")).setIcon("square-dashed").onClick(() => { this.close(); annotate(); }));
+      if (!badge && !annotate) return;
+      event.preventDefault();
+      menu.showAtPosition({ x: event.clientX, y: event.clientY });
+    });
     if (!annotate) return;
     const actions = this.contentEl.createDiv({ cls: "vf-ia-dialog-actions" });
     actions.createEl("button", { text: tr("标注这张图片", "Annotate this picture"), cls: "mod-cta" }).addEventListener("click", () => { this.close(); annotate(); });

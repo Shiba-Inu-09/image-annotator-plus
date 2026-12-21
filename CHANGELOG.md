@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
+
+First release of Image Annotator Plus, based on Image Annotator 1.0.2 by AdlinZ.
+Changes since that version:
 
 - Drag a rectangle, arrow, line, or highlight right after drawing it to move it,
   without switching to the Select tool. Drag a side or corner of a rectangle or
@@ -11,6 +14,7 @@
   appears as a small badge with an optional title, on top of everything else;
   double-click the badge in the editor to view the picture at full size. The
   badge can be moved, resized, retitled, and deleted like other annotations.
+- The pointer becomes a hand over a picture badge on an image in a note.
 - Click a picture badge on an annotated image in a note to view the picture,
   without opening the editor. Presses on a badge no longer reach the
   image underneath, so it does not zoom.
@@ -20,6 +24,10 @@
 - List **Annotate image** first when right-clicking an image in a note.
 - Resize the editor window by dragging any side or corner; the size is
   remembered, and a double-click on a side or corner restores the default.
+- Paste pictures while annotating a pasted picture too, at any depth; in the
+  picture viewer, click a badge inside the picture to view what it holds, and
+  annotate that picture from there as well. Right-click in the viewer for the
+  same actions.
 - With **Select**, drag a side or corner of any rectangle or highlight to
   resize it; the cursor shows what a press will do.
 - Pick a colour right after drawing something to recolour it; the colour also
@@ -32,7 +40,7 @@
   the image as a file for pasting into a file manager or another app. Unsaved
   annotations are flattened into a PNG staged in the plugin's own folder.
 
-## 1.0.2
+## Image Annotator 1.0.2 (original plugin)
 
 - Edit individual annotations: selection, movement, resizing, deletion, styles,
   multiline text, and numbered-marker values.

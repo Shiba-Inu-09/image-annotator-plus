@@ -1,8 +1,10 @@
-# Image Annotator
+# Image Annotator Plus
 
 [English](README.md) | 简体中文
 
-Image Annotator 为 Obsidian 提供专注的图片标注工作区。通过图片的右键菜单打开插件，添加可视化标记，并在源文件旁保存合成后的 PNG 图片。
+Image Annotator Plus 基于 AdlinZ 的 [Image Annotator](https://github.com/AdlinZ/obsidian-image-annotator) 修改而来，作为独立插件安装。标注文件格式与原版相同，并增加了贴图（可多层嵌套）、绘制后调整图形、可缩放的标注窗口等功能。
+
+Image Annotator Plus 为 Obsidian 提供专注的图片标注工作区。通过图片的右键菜单打开插件，添加可视化标记，并在源文件旁保存合成后的 PNG 图片。
 
 ## 功能
 
@@ -37,7 +39,7 @@ Ctrl/Cmd+Z 撤销，Ctrl/Cmd+Shift+Z 或 Ctrl/Cmd+Y 重做，Ctrl/Cmd+S 保存�
 
 ## 隐私
 
-Image Annotator 完全在你的 Vault 中运行，不使用网络、不收集遥测数据，也不会访问 Vault 之外的文件。**复制文件**会调用操作系统（Windows 上为 PowerShell，macOS 上为 `osascript`）把文件放入剪贴板。
+Image Annotator Plus 完全在你的 Vault 中运行，不使用网络、不收集遥测数据，也不会访问 Vault 之外的文件。**复制文件**会调用操作系统（Windows 上为 PowerShell，macOS 上为 `osascript`）把文件放入剪贴板。
 
 配套 JSON 含有未经遮挡的底图。对外分享已遮挡的内容时，仅分享合成 PNG 或剪贴板中的图片。剪贴板结果不包含可编辑对象和底图快照。
 
@@ -50,10 +52,10 @@ Image Annotator 完全在你的 Vault 中运行，不使用网络、不收集遥
 从最新 Release 下载 `main.js`、`manifest.json` 和 `styles.css`，放入以下目录：
 
 ```text
-<vault>/.obsidian/plugins/image-annotator/
+<vault>/.obsidian/plugins/image-annotator-plus/
 ```
 
-重新加载 Obsidian，然后在“第三方插件”中启用 **Image Annotator**。
+重新加载 Obsidian，然后在“第三方插件”中启用 **Image Annotator Plus**。
 
 ## 开发
 

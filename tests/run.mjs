@@ -444,14 +444,18 @@ try {
     // The picture can be annotated in an editor of its own; saving there swaps the badge's picture as one undo step.
     await page.getByRole("button", { name: "标注这张图片", exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll("canvas").length === 2 && document.querySelectorAll(".vf-ia-status")[1].textContent.startsWith("2000 × 1000 · 0 "));
-    assert.equal(await page.locator(".modal-container").last().getByRole("button", { name: "粘贴图片", exact: true }).count(), 0);
+    // Another picture can be pasted inside it, as a badge of its own.
+    await page.locator(".modal-container").last().getByRole("button", { name: "粘贴图片", exact: true }).click();
+    await page.locator("input.vf-ia-text-input").fill("inner"); await page.locator("input.vf-ia-text-input").press("Enter");
+    await page.waitForFunction(() => document.querySelectorAll(".vf-ia-status")[1].textContent.startsWith("2000 × 1000 · 1 "));
     const inner = await page.locator("canvas").last().boundingBox();
     await page.mouse.move(inner.x + inner.width * 0.3, inner.y + inner.height * 0.3); await page.mouse.down();
     await page.mouse.move(inner.x + inner.width * 0.6, inner.y + inner.height * 0.6, { steps: 5 }); await page.mouse.up();
     await page.getByRole("button", { name: "保存 PNG", exact: true }).last().click();
     await page.waitForFunction(() => document.querySelectorAll("canvas").length === 1);
     const edited = await page.evaluate(index => ({ id: editor.items[index].image, layer: editor.layers.get(editor.items[index].image), dirty: editor.dirty(), prompting: editor.prompting }), count);
-    assert.notEqual(edited.id, before[count].image); assert.equal(edited.layer.items.length, 1); assert.equal(edited.layer.items[0].type, "line");
+    assert.notEqual(edited.id, before[count].image); assert.deepEqual(edited.layer.items.map(item => [item.type, item.text]), [["image", "inner"], ["line", undefined]]);
+    assert.ok(await page.evaluate(id => editor.assetData.has(id), edited.layer.items[0].image));
     assert.deepEqual([edited.dirty, edited.prompting], [true, false]);
     await page.getByRole("button", { name: "撤销", exact: true }).click();
     assert.deepEqual(await items(), before);
@@ -474,6 +478,12 @@ try {
     // The image is shown at half size, so positions in it are halved.
     const spot = [20 + (badge.x + badge.w * 0.7) / 2, 30 + (badge.y + badge.h * 0.7) / 2];
     await page.mouse.move(...spot); await page.waitForTimeout(200);
+    // Over the badge the pointer is a hand; elsewhere on the image it is whatever it was.
+    await page.mouse.move(spot[0] + 1, spot[1]);
+    assert.equal(await page.locator("#shown").evaluate(el => getComputedStyle(el).cursor), "pointer");
+    await page.mouse.move(30, 40);
+    assert.equal(await page.locator("#shown").evaluate(el => getComputedStyle(el).cursor), "auto");
+    await page.mouse.move(...spot);
     await page.mouse.click(...spot);
     await page.waitForSelector(".vf-ia-viewer img");
     assert.deepEqual(await page.locator(".vf-ia-viewer img").evaluate(async image => { await image.decode(); return [image.naturalWidth, image.naturalHeight]; }), [2000, 1000]);
@@ -512,6 +522,84 @@ try {
     const second = await read();
     assert.equal(second.layer.baseImage, original.data); assert.equal(second.layer.items.length, 2);
     assert.deepEqual([second.assets, second.layers, second.hash], [original.assets, 1, original.hash]);
+    assert.deepEqual(await page.evaluate(() => zooms), []);
+    // A picture pasted while annotating the pasted picture is kept in the annotation file along with it.
+    await page.waitForTimeout(600);
+    await page.mouse.click(...spot);
+    await page.waitForSelector(".vf-ia-viewer img");
+    await page.waitForTimeout(450);
+    await page.getByRole("button", { name: "标注这张图片", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector(".vf-ia-status")?.textContent.startsWith("2000 × 1000 · 2 "));
+    // The test image lies over the toolbar here, so the button is pressed directly.
+    await page.getByRole("button", { name: "粘贴图片", exact: true }).dispatchEvent("click");
+    await page.locator("input.vf-ia-text-input").fill("inner"); await page.locator("input.vf-ia-text-input").press("Enter");
+    await page.waitForFunction(() => document.querySelector(".vf-ia-status")?.textContent.startsWith("2000 × 1000 · 3 "));
+    await page.getByRole("button", { name: "保存 PNG", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".modal-container").length === 0);
+    const third = await page.evaluate(async () => {
+      const saved = api.storage.parseDocument(await app.vault.read(app.vault.getAbstractFileByPath("renamed.png.annotator.json")));
+      const item = saved.items.find(candidate => candidate.type === "image" && candidate.text), badge = saved.layers[item.image].items[2];
+      return { type: badge.type, title: badge.text, kept: typeof saved.assets[badge.image], hash: saved.outputHash };
+    });
+    assert.deepEqual(third, { type: "image", title: "inner", kept: "string", hash: original.hash });
+    // In the viewer opened from the note, a click on that inner badge shows its picture; elsewhere it still zooms.
+    await page.waitForTimeout(600);
+    await page.mouse.click(...spot);
+    await page.waitForSelector(".vf-ia-viewer img");
+    await page.waitForTimeout(450);
+    const where = await page.evaluate(async () => {
+      const saved = JSON.parse(await app.vault.read(app.vault.getAbstractFileByPath("renamed.png.annotator.json")));
+      const item = saved.items.find(candidate => candidate.type === "image" && candidate.text), badge = saved.layers[item.image].items[2];
+      const b = api.model.bounds(badge, document.createElement("canvas").getContext("2d")), shown = document.querySelector(".vf-ia-viewer img"), box = shown.getBoundingClientRect();
+      return { x: box.left + (b.x + b.h / 2) * box.width / shown.naturalWidth, y: box.top + (b.y + b.h / 2) * box.height / shown.naturalHeight, data: saved.assets[badge.image], far: [box.right - 5, box.bottom - 5] };
+    });
+    await page.mouse.move(where.x, where.y);
+    assert.equal(await page.locator(".vf-ia-viewer img").evaluate(el => getComputedStyle(el).cursor), "pointer");
+    await page.mouse.click(where.x, where.y);
+    await page.waitForFunction(() => document.querySelectorAll(".vf-ia-viewer").length === 2);
+    assert.equal(await page.locator(".vf-ia-viewer img").last().getAttribute("src"), where.data);
+    assert.equal(await page.locator(".vf-ia-viewer .modal-title").last().textContent(), "inner");
+    assert.equal(await page.locator(".vf-ia-viewer-frame.is-actual").count(), 0);
+    // The inner picture is annotated from its own viewer, which closes both viewers; only its place in the outer
+    // picture's saved annotations changes.
+    const inside = async () => page.evaluate(async () => {
+      const saved = api.storage.parseDocument(await app.vault.read(app.vault.getAbstractFileByPath("renamed.png.annotator.json")));
+      const item = saved.items.find(candidate => candidate.type === "image" && candidate.text), badge = saved.layers[item.image].items[2];
+      return { outer: item.image, id: badge.image, drawn: saved.layers[badge.image]?.items.map(entry => entry.type) ?? [], assets: Object.keys(saved.assets).length };
+    });
+    const beforeInner = await inside();
+    // A right-click offers the same as the button; on the outer picture's badge it also offers that badge's picture.
+    await page.keyboard.press("Escape");
+    await page.mouse.click(where.x, where.y, { button: "right" });
+    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["查看贴图「inner」", "标注贴图「inner」", "标注这张图片"]);
+    await page.mouse.click(...where.far, { button: "right" });
+    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["标注这张图片"]);
+    await page.mouse.click(where.x, where.y);
+    await page.waitForFunction(() => document.querySelectorAll(".vf-ia-viewer").length === 2);
+    await page.waitForTimeout(450);
+    await page.locator(".vf-ia-viewer img").last().click({ button: "right" });
+    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["标注这张图片"]);
+    await page.evaluate(() => lastMenu.items[0].action());
+    await page.waitForFunction(() => document.querySelectorAll(".vf-ia-viewer").length === 0 && document.querySelector(".vf-ia-status")?.textContent.includes(" · 0 "));
+    const deep = await page.locator("canvas").boundingBox();
+    await page.mouse.move(deep.x + deep.width * 0.2, deep.y + deep.height * 0.3); await page.mouse.down();
+    await page.mouse.move(deep.x + deep.width * 0.7, deep.y + deep.height * 0.6, { steps: 5 }); await page.mouse.up();
+    await page.getByRole("button", { name: "粘贴图片", exact: true }).dispatchEvent("click");
+    await page.locator("input.vf-ia-text-input").fill("deepest"); await page.locator("input.vf-ia-text-input").press("Enter");
+    await page.waitForFunction(() => document.querySelector(".vf-ia-status")?.textContent.includes(" · 2 "));
+    await page.getByRole("button", { name: "保存 PNG", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".modal-container").length === 0);
+    const afterInner = await inside();
+    assert.equal(afterInner.outer, beforeInner.outer); assert.notEqual(afterInner.id, beforeInner.id);
+    assert.deepEqual(afterInner.drawn, ["line", "image"]); assert.equal(afterInner.assets, beforeInner.assets + 1);
+    await page.waitForTimeout(600);
+    await page.mouse.click(...spot);
+    await page.waitForSelector(".vf-ia-viewer img");
+    await page.waitForTimeout(450);
+    await page.mouse.click(...where.far);
+    assert.equal(await page.locator(".vf-ia-viewer-frame.is-actual").count(), 1);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator(".modal-container").count(), 0);
     assert.deepEqual(await page.evaluate(() => zooms), []);
     // Anywhere else on the image the usual handlers still run and nothing opens.
     await page.mouse.dblclick(30, 40);

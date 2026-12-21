@@ -4,7 +4,17 @@ import { ASSET_ID, Item, validItems } from "./model";
 export const SIDECAR = ".annotator.json";
 // The editable source of a pasted picture that was itself annotated: its asset holds the flattened result.
 export interface Layer { baseImage: string; items: Item[] }
-export interface PictureEdit { id: string; data: string; baseImage: string; items: Item[] }
+// A pasted picture after annotating it; assets and layers hold the pictures pasted inside it, at any depth.
+export interface PictureEdit { id: string; data: string; baseImage: string; items: Item[]; assets: Record<string, string>; layers: Record<string, Layer> }
+
+// The pictures the items refer to, including those pasted inside annotated pictures.
+export function pictureIds(items: Item[], layerOf: (id: string) => Layer | undefined): Set<string> {
+  const found = new Set<string>(), visit = (list: Item[]): void => {
+    for (const item of list) if (item.type === "image" && item.image && !found.has(item.image)) { found.add(item.image); visit(layerOf(item.image)?.items ?? []); }
+  };
+  visit(items);
+  return found;
+}
 export interface AnnotationDocument {
   version: 1;
   sourcePath: string;
@@ -43,20 +53,24 @@ export function parseDocument(text: string): AnnotationDocument {
   if (typeof layers !== "object" || Array.isArray(layers) || !Object.entries(layers as object).every(([id, value]: [string, unknown]) => {
     const layer = value as Partial<Layer> | null;
     return entries.has(id) && !!layer && typeof layer.baseImage === "string" && /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(layer.baseImage) &&
-      validItems(layer.items) && !layer.items.some(item => item.type === "image");
+      validItems(layer.items) && layer.items.every(item => item.type !== "image" || entries.has(item.image!));
   })) throw new Error("Invalid annotation document");
   return d as AnnotationDocument;
 }
 
-// Points one badge at an annotated version of its picture and drops pictures nothing refers to any more.
-export function replacePicture(document: AnnotationDocument, index: number, expected: string, picture: PictureEdit): AnnotationDocument {
-  const badge = document.items[index];
-  if (badge?.type !== "image" || badge.image !== expected) throw new Error("Annotation document changed");
-  const items = document.items.map((item, i) => i === index ? { ...item, image: picture.id } : item);
-  const used = new Set(items.flatMap(item => item.type === "image" && item.image ? [item.image] : []));
+// Points one badge at an annotated version of its picture and drops pictures nothing refers to any more. The badge
+// is on the image itself (parent null) or inside the annotated picture with the id given as parent.
+export function replacePicture(document: AnnotationDocument, parent: string | null, index: number, expected: string, picture: PictureEdit): AnnotationDocument {
+  const list = parent === null ? document.items : document.layers?.[parent]?.items, badge = list?.[index];
+  if (!list || badge?.type !== "image" || badge.image !== expected) throw new Error("Annotation document changed");
+  const changed = list.map((item, i) => i === index ? { ...item, image: picture.id } : item), items = parent === null ? changed : document.items;
+  const everyLayer = new Map(Object.entries({ ...document.layers, ...picture.layers, ...(picture.items.length ? { [picture.id]: { baseImage: picture.baseImage, items: picture.items } } : {}) }));
+  // A picture looks the same whatever its badges hold, so the one the badge is in keeps its id.
+  if (parent !== null) everyLayer.set(parent, { baseImage: document.layers![parent].baseImage, items: changed });
+  const used = pictureIds(items, id => everyLayer.get(id));
   const keep = <T>(record: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([id]) => used.has(id)));
-  const assets = keep({ ...document.assets, [picture.id]: picture.data });
-  const layers = keep({ ...document.layers, ...(picture.items.length ? { [picture.id]: { baseImage: picture.baseImage, items: picture.items } } : {}) });
+  const assets = keep({ ...document.assets, ...picture.assets, [picture.id]: picture.data });
+  const layers = keep(Object.fromEntries(everyLayer));
   return { ...document, items, assets, layers: Object.keys(layers).length ? layers : undefined };
 }
 

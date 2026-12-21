@@ -76,7 +76,7 @@ export class Plugin extends Component {
 export class Menu {
   items = []; sections = ["open", "", "danger"]; shown = null;
   addItem(callback) { const item = { section: "", setTitle(title) { item.title = title; return item; }, setIcon() { return item; }, onClick(fn) { item.action = fn; return item; } }; this.items.push(item); callback(item); return this; }
-  showAtPosition() { this.shown = this.items.map(item => item.title); }
+  showAtPosition() { this.shown = this.items.map(item => item.title); window.lastMenu = this; }
 }
 
 export function createApp() {

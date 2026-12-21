@@ -64,3 +64,5 @@ input.vf-ia-text-input { min-height: 32px; }
 .vf-ia-viewer-frame.is-actual img { max-width: none; max-height: none; cursor: zoom-out; }
 .vf-ia-draggable { transform: translate(var(--vf-ia-dx, 0px), var(--vf-ia-dy, 0px)); }
 .vf-ia-drag-handle { cursor: move; user-select: none; touch-action: none; }
+.vf-ia-viewer-frame img.vf-ia-on-badge { cursor: pointer; }
+img.vf-ia-on-badge { cursor: pointer !important; }
