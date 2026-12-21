@@ -438,8 +438,8 @@ try {
     await open("renamed.png");
     assert.deepEqual(await items(), before);
     assert.equal(await page.evaluate(() => editor.tool), "line");
-    b = await bounds(count);
-    await page.mouse.dblclick(...pos(b.x + 10, b.y + b.h / 2));
+    b = await bounds(count); // Its right end is clear of the untitled badge, which sits on top.
+    await page.mouse.dblclick(...pos(b.x + b.w - 10, b.y + b.h / 2));
     assert.deepEqual(await viewer(), [2000, 1000]);
     // The picture can be annotated in an editor of its own; saving there swaps the badge's picture as one undo step.
     await page.getByRole("button", { name: "标注这张图片", exact: true }).click();
