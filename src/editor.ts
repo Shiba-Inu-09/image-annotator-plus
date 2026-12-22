@@ -60,6 +60,7 @@ export class ImageAnnotatorModal extends Modal {
   private redoButton!: HTMLButtonElement;
   private deleteButton!: HTMLButtonElement;
   private editButton!: HTMLButtonElement;
+  private replaceButton!: HTMLButtonElement;
   private saveButton!: HTMLButtonElement;
   private copyButton!: HTMLButtonElement;
   private panButton!: HTMLButtonElement;
@@ -252,6 +253,7 @@ export class ImageAnnotatorModal extends Modal {
     this.sizeInput = numeric(tr("字号", "Size"), 10, 160, "size");
     const actions = this.toolbar.createDiv({ cls: "vf-ia-actions" });
     this.editButton = iconButton(actions, "file-pen-line", tr("编辑内容", "Edit content"), () => void this.editSelected());
+    this.replaceButton = iconButton(actions, "replace", tr("替换图片", "Replace picture"), () => void this.replacePicture());
     this.deleteButton = iconButton(actions, "trash-2", tr("删除标注", "Delete annotation"), () => this.removeSelected());
     this.undoButton = iconButton(actions, "undo-2", tr("撤销", "Undo"), () => this.undo());
     this.redoButton = iconButton(actions, "redo-2", tr("重做", "Redo"), () => this.redo());
@@ -478,6 +480,26 @@ export class ImageAnnotatorModal extends Modal {
 
   private async pasteFromClipboard(): Promise<void> {
     if (!this.canPaste()) return;
+    const picture = await this.clipboardPicture();
+    if (picture && this.canPaste()) await this.addSticker(picture);
+  }
+
+  // Swaps the picture behind the selected badge for the one in the clipboard; title, place and size stay.
+  private async replacePicture(): Promise<void> {
+    const item = this.items[this.selected];
+    if (item?.type !== "image" || !this.canPaste()) return;
+    const picture = await this.clipboardPicture();
+    if (!picture || !this.canPaste() || this.items[this.selected] !== item) return;
+    const id = await this.storePicture(picture);
+    if (!id || this.closed || this.items[this.selected] !== item || id === item.image) return;
+    const before = clone(this.items);
+    item.image = id;
+    this.commit(before); this.refresh(); this.stage.focus();
+    new Notice(tr("贴图已替换", "Picture replaced"));
+  }
+
+  // The image in the clipboard, if it can be read and holds one; says so otherwise.
+  private async clipboardPicture(): Promise<Blob | null> {
     let picture: Blob | null = null;
     try {
       for (const entry of await navigator.clipboard.read()) {
@@ -486,17 +508,15 @@ export class ImageAnnotatorModal extends Modal {
       }
     } catch (error) {
       console.error("Image Annotator: clipboard read failed", error);
-      new Notice(tr("无法读取剪贴板，请改用 Ctrl+V 粘贴", "Could not read the clipboard; paste with Ctrl+V instead")); return;
+      new Notice(tr("无法读取剪贴板，请改用 Ctrl+V 粘贴", "Could not read the clipboard; paste with Ctrl+V instead")); return null;
     }
-    if (!picture) { new Notice(tr("剪贴板中没有图片", "The clipboard has no image")); return; }
-    if (this.canPaste()) await this.addSticker(picture);
+    if (!picture) new Notice(tr("剪贴板中没有图片", "The clipboard has no image"));
+    return picture;
   }
 
-  // Keeps the picture at a readable resolution and leaves only a small titled badge on the image, on top of
-  // everything else and selected so it can be placed at once. The picture is opened from the badge.
-  private async addSticker(blob: Blob): Promise<void> {
+  // Keeps the picture at a readable resolution and gives the id it is stored under, or null if it cannot be read.
+  private async storePicture(blob: Blob): Promise<string | null> {
     this.busy = true; this.refresh();
-    let id = "";
     try {
       const url = URL.createObjectURL(blob);
       let source: HTMLImageElement;
@@ -507,14 +527,21 @@ export class ImageAnnotatorModal extends Modal {
       picture.width = Math.max(1, Math.round(source.naturalWidth * shrink)); picture.height = Math.max(1, Math.round(source.naturalHeight * shrink));
       picture.getContext("2d")!.drawImage(source, 0, 0, picture.width, picture.height);
       const data = picture.toDataURL("image/png");
-      id = await hash(new TextEncoder().encode(data).buffer);
+      const id = await hash(new TextEncoder().encode(data).buffer);
       this.assetData.set(id, data);
+      return id;
     } catch (error) {
       console.error("Image Annotator: paste failed", error);
       new Notice(tr("无法粘贴这张图片", "Could not paste this image"));
-      return;
+      return null;
     } finally { this.busy = false; if (!this.closed) this.refresh(); }
-    if (this.closed) return;
+  }
+
+  // Leaves only a small titled badge on the image, on top of everything else and selected so it can be placed at
+  // once. The picture is opened from the badge.
+  private async addSticker(blob: Blob): Promise<void> {
+    const id = await this.storePicture(blob);
+    if (!id || this.closed) return;
     this.prompting = true;
     const title = await promptValue(this.app, "", "title");
     this.prompting = false;
@@ -661,6 +688,7 @@ export class ImageAnnotatorModal extends Modal {
     this.toolbar.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input").forEach(control => { control.disabled = !this.ready || this.busy; });
     this.undoButton.disabled ||= !this.past.length; this.redoButton.disabled ||= !this.future.length;
     this.deleteButton.disabled ||= !item; this.editButton.disabled ||= !item || !EDITABLE.includes(item.type);
+    this.replaceButton.disabled ||= item?.type !== "image";
     this.copyButton.disabled ||= !navigator.clipboard?.write || typeof ClipboardItem === "undefined";
     this.canvas?.toggleClass("vf-ia-crosshair", this.tool !== "select");
     if (this.recent < 0) this.setCursor(null);

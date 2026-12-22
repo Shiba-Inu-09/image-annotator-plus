@@ -44,7 +44,7 @@ try {
   await test("All nine tools render and canvas contains source pixels", async () => {
     assert.equal(await page.locator("button[data-tool]").count(), 9);
     assert.equal(await page.evaluate(() => window.editor.ctx.getImageData(1, 1, 1, 1).data[3]), 255);
-    assert.equal(await page.locator(".vf-ia-toolbar svg").count(), 22);
+    assert.equal(await page.locator(".vf-ia-toolbar svg").count(), 23);
     assert.equal(await page.evaluate(() => editor.tool), "rect");
   });
   await test("Rectangle, arrow, pen, redaction and highlight gestures", async () => {
@@ -411,6 +411,21 @@ try {
     await page.getByRole("button", { name: "编辑内容", exact: true }).click();
     await page.locator("input.vf-ia-text-input").fill("登录页"); await page.getByRole("button", { name: "确定", exact: true }).click();
     assert.equal((await items())[count].text, "登录页"); assert.equal((await items()).length, count + 1);
+    // The picture behind the selected badge is swapped for the one in the clipboard; the badge itself stays, and
+    // undo brings the first picture back.
+    const first = (await items())[count];
+    await copy(640, 480, "#16a34a");
+    await page.getByRole("button", { name: "替换图片", exact: true }).click();
+    await page.waitForFunction(({ index, image }) => editor.items[index].image !== image && !editor.busy, { index: count, image: first.image });
+    const swapped = (await items())[count];
+    assert.deepEqual({ ...swapped, image: first.image }, first); assert.equal((await items()).length, count + 1);
+    b = await bounds(count);
+    await page.mouse.dblclick(...pos(b.x + 10, b.y + b.h / 2));
+    assert.deepEqual(await viewer(), [640, 480]);
+    await page.keyboard.press("Escape");
+    await page.locator(".vf-ia-stage").focus(); await page.keyboard.press("Control+Z");
+    assert.deepEqual((await items())[count], first);
+    assert.equal(await page.getByRole("button", { name: "替换图片", exact: true }).isDisabled(), true);
     // Pasting with the keyboard works too, the title may stay empty, and cancelling the title adds nothing.
     await copy(300, 200, "#2563eb");
     await page.locator(".vf-ia-stage").focus(); await page.keyboard.press("Control+V");

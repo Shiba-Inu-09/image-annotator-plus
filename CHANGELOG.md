@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+
+- With a picture badge selected, **Replace picture** swaps the picture behind
+  it for the one in the clipboard; the title, place and size stay.
+
 ## 1.0.0
 
 First release of Image Annotator Plus, based on Image Annotator 1.0.2 by AdlinZ.
