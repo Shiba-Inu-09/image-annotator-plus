@@ -151,7 +151,7 @@ try {
     assert.deepEqual((await items()).filter(item => item.type === "number").map(item => item.number), [1, 2]);
     assert.match((await items()).at(-1).text, /\n/);
   });
-  await test("Text just placed can be moved and resized with the text tool still active", async () => {
+  await test("Text just placed can be moved and made narrower or wider with the text tool still active", async () => {
     const box = await page.locator("canvas").boundingBox();
     const pos = (x, y) => [box.x + x * box.width / 1200, box.y + y * box.height / 720];
     const drag = async (from, to) => { await page.mouse.move(...pos(...from)); await page.mouse.down(); await page.mouse.move(...pos(...to), { steps: 5 }); await page.mouse.up(); };
@@ -164,16 +164,50 @@ try {
     assert.ok(Math.abs((await text()).points[0].x - 610) < 2 && Math.abs((await text()).points[0].y - 320) < 2);
     await page.getByLabel("字号", { exact: true }).fill("48"); await page.getByLabel("字号", { exact: true }).press("Enter");
     assert.equal((await text()).size, 48);
+    // Either side of the text sets how wide its box is, and the lines are broken to fit: the letters keep their size.
     const b = await page.evaluate(() => api.model.bounds(editor.items[7], editor.ctx));
-    await page.mouse.move(...pos(b.x + b.w, b.y + b.h));
-    assert.equal(await page.locator("canvas").evaluate(el => getComputedStyle(el).cursor), "nwse-resize");
-    await drag([b.x + b.w, b.y + b.h], [b.x + b.w * 1.25, b.y + b.h * 1.25]);
-    assert.ok(Math.abs((await text()).size - 60) < 2); assert.ok(Math.abs((await text()).points[0].x - 610) < 2);
+    const laid = () => page.evaluate(() => {
+      const item = editor.items[7], lines = api.model.textLines(item, editor.ctx);
+      return { lines, widest: Math.max(...lines.map(line => editor.ctx.measureText(line).width)), box: api.model.bounds(item, editor.ctx) };
+    });
+    assert.deepEqual((await laid()).lines, ["检查导出结果", "确认编号与说明一致"]);
+    for (const y of [b.y + b.h / 2, b.y + b.h]) {
+      await page.mouse.move(...pos(b.x + b.w, y));
+      assert.equal(await page.locator("canvas").evaluate(el => getComputedStyle(el).cursor), "ew-resize");
+    }
+    await drag([b.x + b.w, b.y + b.h / 2], [b.x + b.w * 0.4, b.y + b.h / 2]);
+    let now = await laid();
+    assert.equal((await text()).size, 48); assert.ok(Math.abs((await text()).wrap - b.w * 0.4) < 3); assert.ok(Math.abs((await text()).points[0].x - 610) < 2);
+    assert.ok(now.lines.length > 2 && now.widest <= now.box.w); assert.equal(now.lines.join(""), "检查导出结果确认编号与说明一致");
+    assert.ok(Math.abs(now.box.w - (await text()).wrap) < 0.01 && Math.abs(now.box.h - now.lines.length * 60) < 0.01);
+    // The left side leaves the right one where it is. Wide enough, the text is back on the lines it was typed in.
+    await drag([b.x, b.y + b.h / 2], [b.x - b.w * 0.7, b.y + b.h / 2]);
+    now = await laid();
+    assert.deepEqual(now.lines, ["检查导出结果", "确认编号与说明一致"]); assert.equal((await text()).size, 48);
+    assert.ok(Math.abs(now.box.x - (b.x - b.w * 0.7)) < 3 && Math.abs(now.box.x + now.box.w - (b.x + b.w * 0.4)) < 3);
     assert.equal((await items()).length, 8);
+    await page.getByRole("button", { name: "撤销", exact: true }).click();
+    assert.ok(Math.abs((await text()).wrap - b.w * 0.4) < 3); assert.ok(Math.abs((await text()).points[0].x - 610) < 2);
+    await page.evaluate(() => { editor.recent = editor.selected = 7; editor.refresh(); });
     // Pressing away from the text asks for a new one; cancelling leaves the first as it was.
     await page.mouse.move(...pos(200, 450)); await page.mouse.down(); await page.mouse.up();
     await page.getByRole("button", { name: "取消", exact: true }).click();
     assert.equal((await items()).length, 8); assert.equal(await page.evaluate(() => editor.selected), -1);
+  });
+  await test("Text in a box is broken between words and between CJK characters", async () => {
+    const lines = (text, wrap) => page.evaluate(([text, wrap]) => api.model.textLines({ type: "text", color: "#ffffff", width: 4, size: 20, points: [{ x: 0, y: 0 }], text, wrap },
+      { measureText: part => ({ width: Array.from(part).length * 10 }) }), [text, wrap]);
+    assert.deepEqual(await lines("hello world foo", 60), ["hello", "world", "foo"]);
+    assert.deepEqual(await lines("hello world foo", 110), ["hello world", "foo"]);
+    assert.deepEqual(await lines("hello world foo"), ["hello world foo"]);
+    // Closing punctuation does not start a line and an opening quotation mark does not end one.
+    assert.deepEqual(await lines("他说“你好”，然后走了。", 40), ["他说“你", "好”，然", "后走了。"]);
+    assert.deepEqual(await lines("ADC采样 done", 40), ["ADC采", "样", "done"]);
+    // A word wider than the box is cut; the line breaks that were typed stay.
+    assert.deepEqual(await lines("abcdefghij", 30), ["abc", "def", "ghi", "j"]);
+    assert.deepEqual(await lines("a\n\nbb cc", 40), ["a", "", "bb", "cc"]);
+    const valid = extra => page.evaluate(extra => api.model.validItems([{ type: "text", color: "#ffffff", width: 4, size: 20, points: [{ x: 0, y: 0 }], text: "a", ...extra }]), extra);
+    assert.deepEqual([await valid({}), await valid({ wrap: 120 }), await valid({ wrap: 0 }), await valid({ wrap: "120" }), await valid({ type: "number", number: 1, wrap: 120 })], [true, true, false, false, false]);
   });
   await test("Selection moves a rectangle without adding annotations", async () => {
     await page.locator('[data-tool="select"]').click();

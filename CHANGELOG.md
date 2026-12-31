@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Dragging the left or right side of a text sets the width of its box, and the
+  text is broken into lines to fit. The letters keep their size, which is set
+  in the size field; the corner handle no longer scales a text.
+
 ## 1.0.2
 
 - Link to a pasted picture from any note with `[[image.png#title]]`:

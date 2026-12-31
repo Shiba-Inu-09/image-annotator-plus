@@ -26,6 +26,8 @@ source file.
   for you.
 - Select, move, resize, recolor, and delete individual annotations. Double-click
   text or a numbered marker with the select tool to edit its content.
+- Drag the left or right side of a text to make its box narrower or wider: the
+  text is broken into lines to fit, and its letters keep their size.
 - Remember the last drawing tool, color, line width, and text size as the defaults
   for the next image; pick from six color swatches.
 - Zoom, fit to window, view at actual size, and pan with Space-drag or the middle

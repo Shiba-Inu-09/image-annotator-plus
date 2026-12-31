@@ -19,6 +19,8 @@ export interface Item {
   number?: number;
   // Key of the picture in the document's assets; the pixels stay out of the item so history and comparisons stay cheap.
   image?: string;
+  // Text only: the width of its box, to which its lines are broken. Without it only the text's own line breaks count.
+  wrap?: number;
 }
 export interface Preferences { color: string; width: number; size: number }
 export const defaults: Preferences = { color: "#ff5c5c", width: 4, size: 32 };
@@ -44,17 +46,56 @@ export function validItems(value: unknown): value is Item[] {
     if (["rect", "arrow", "line", "redact", "highlight"].includes(item.type!) && item.points.length !== 2) return false;
     if (item.type === "image" && item.text !== undefined && (typeof item.text !== "string" || item.text.length > 200)) return false;
     if (item.type === "text" && (typeof item.text !== "string" || item.text.length > 10000)) return false;
+    if (item.wrap !== undefined && (item.type !== "text" || !Number.isFinite(item.wrap) || item.wrap < 1 || item.wrap > MAX_WRAP)) return false;
     return item.type !== "number" || (Number.isInteger(item.number) && item.number! > 0 && item.number! <= 9999);
   });
+}
+
+// Where a line may be broken: between words, and before or after any CJK character. Closing punctuation stays with
+// what it follows, and opening punctuation with what follows it.
+export const MAX_WRAP = 100000;
+const CJK = "\\u2E80-\\u9FFF\\uF900-\\uFAFF\\uFE30-\\uFE4F\\uFF00-\\uFFEF\\u{20000}-\\u{3FFFF}";
+const OPENING = "（［｛【《〈「『〔“‘(\\[{", CLOSING = "，。、；：！？）］｝】》〉」』〕”’…,.;:!?)\\]}%";
+const UNITS = new RegExp(`\\s+|[${OPENING}]*(?:[${CJK}]|[^\\s${CJK}]+)[${CLOSING}]*`, "gu");
+const broken = new Map<string, string[]>();
+
+// The lines a text is drawn as; the context is left with the font they are in.
+export function textLines(item: Item, ctx: CanvasRenderingContext2D): string[] {
+  ctx.font = `${item.size}px sans-serif`;
+  const text = item.text ?? "", width = item.wrap;
+  if (width === undefined) return text.split("\n");
+  const key = `${item.size}\n${width}\n${text}`, known = broken.get(key);
+  if (known) return known;
+  const fits = (part: string): boolean => ctx.measureText(part).width <= width, lines: string[] = [];
+  for (const paragraph of text.split("\n")) {
+    let line = "", gap = "";
+    for (const unit of paragraph.match(UNITS) ?? []) {
+      if (!unit.trim()) { gap = unit; continue; }
+      if (fits(line + gap + unit)) { line += gap + unit; gap = ""; continue; }
+      if (line) lines.push(line);
+      // A unit wider than the box is cut wherever it has to be, but never to nothing.
+      let rest = Array.from(unit);
+      while (rest.length > 1 && !fits(rest.join(""))) {
+        let count = 1;
+        while (count < rest.length - 1 && fits(rest.slice(0, count + 1).join(""))) count++;
+        lines.push(rest.slice(0, count).join("")); rest = rest.slice(count);
+      }
+      line = rest.join(""); gap = "";
+    }
+    lines.push(line);
+  }
+  // Dragging a side asks for a new width at every step.
+  if (broken.size > 200) broken.clear();
+  broken.set(key, lines);
+  return lines;
 }
 
 export interface Bounds { x: number; y: number; w: number; h: number }
 export function bounds(item: Item, ctx: CanvasRenderingContext2D): Bounds {
   const p = item.points[0];
   if (item.type === "text") {
-    ctx.font = `${item.size}px sans-serif`;
-    const lines = (item.text ?? "").split("\n");
-    return { x: p.x, y: p.y, w: Math.max(1, ...lines.map(line => ctx.measureText(line).width)), h: lines.length * item.size * 1.25 };
+    const lines = textLines(item, ctx);
+    return { x: p.x, y: p.y, w: item.wrap ?? Math.max(1, ...lines.map(line => ctx.measureText(line).width)), h: lines.length * item.size * 1.25 };
   }
   if (item.type === "image") {
     const h = item.size * 1.25;
@@ -131,9 +172,9 @@ export function drawItem(ctx: CanvasRenderingContext2D, item: Item): void {
       ctx.fillRect(b.x, b.y, b.w, b.h);
     }
   } else if (item.type === "text") {
-    ctx.font = `${item.size}px sans-serif`;
+    const lines = textLines(item, ctx);
     ctx.textBaseline = "top";
-    (item.text ?? "").split("\n").forEach((line, i) => ctx.fillText(line, p.x, p.y + i * item.size * 1.25));
+    lines.forEach((line, i) => ctx.fillText(line, p.x, p.y + i * item.size * 1.25));
   } else if (item.type === "number") {
     ctx.beginPath();
     ctx.arc(p.x, p.y, numberRadius(item), 0, Math.PI * 2);

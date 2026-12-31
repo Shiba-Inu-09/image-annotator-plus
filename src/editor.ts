@@ -1,5 +1,5 @@
 import { App, Component, Modal, Notice, TFile, normalizePath } from "obsidian";
-import { bounds, clamp, clone, defaults, DrawTool, drawItem, hitTest, Item, ItemType, moveItem, Point, Preferences, Tool } from "./model";
+import { bounds, clamp, clone, defaults, DrawTool, drawItem, hitTest, Item, ItemType, MAX_WRAP, moveItem, Point, Preferences, Tool } from "./model";
 import { hash, imageData, Layer, pictureIds, PictureEdit, readDocument, SIDECAR, writeDocument } from "./storage";
 import { chooseEmbeds, EmbedContext, refreshImages, replaceEmbeds } from "./embeds";
 import { canCopyFiles, copyFileToClipboard, stageClipboardFile } from "./clipboard";
@@ -95,7 +95,7 @@ export class ImageAnnotatorModal extends Modal {
   // Index of the object just made with the current tool. Picking a colour recolours it, and most kinds (not pen
   // strokes, redactions or numbers) can be dragged to a new place without switching to Select.
   // A rectangle or highlight can also have each side (or a corner) dragged on its own. Text just placed is also
-  // selected, so its handle, the size field and the colours keep working on it.
+  // selected, so its sides, the size field and the colours keep working on it.
   private recent = -1;
   private drag: { kind: DragKind; index: number; edges: Edges | null; start: Point; before: Item[]; scrollX: number; scrollY: number; pointer: number } | null = null;
 
@@ -329,7 +329,7 @@ export class ImageAnnotatorModal extends Modal {
     if (this.spaceDown || this.panMode || event.button === 1) { begin("pan"); return; }
     if (this.tool === "select") {
       const selected = this.items[this.selected];
-      if (selected) {
+      if (selected && selected.type !== "text") {
         const b = bounds(selected, this.ctx);
         if (Math.hypot(p.x - b.x - b.w, p.y - b.y - b.h) < 12 / this.zoom) { begin("resize"); return; }
       }
@@ -372,13 +372,20 @@ export class ImageAnnotatorModal extends Modal {
       this.items[drag.index] = moveItem(drag.before[drag.index], p.x - drag.start.x, p.y - drag.start.y);
     } else if (drag.kind === "edge" && drag.edges) {
       const item = drag.before[drag.index], b = bounds(item, this.ctx), e = drag.edges, dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+      if (item.type === "text") {
+        // A side of a text sets how wide its box is, and the lines are broken to fit: the letters keep their size.
+        const width = Math.ceil(clamp(b.w + (e.r ? dx : -dx), item.size, MAX_WRAP));
+        this.items[drag.index] = { ...item, wrap: width, points: [{ x: e.r ? b.x : b.x + b.w - width, y: b.y }] };
+        this.draw();
+        return;
+      }
       const x1 = b.x + (e.l ? dx : 0), x2 = b.x + b.w + (e.r ? dx : 0), y1 = b.y + (e.t ? dy : 0), y2 = b.y + b.h + (e.b ? dy : 0);
       // A side dragged past the opposite one flips the shape; a collapsed shape is not accepted.
       if (Math.abs(x2 - x1) >= 1 && Math.abs(y2 - y1) >= 1) this.items[drag.index] = { ...item, points: [{ x: Math.min(x1, x2), y: Math.min(y1, y2) }, { x: Math.max(x1, x2), y: Math.max(y1, y2) }] };
     } else if (drag.kind === "resize") {
       const item = drag.before[drag.index], b = bounds(item, this.ctx);
       const sx = Math.max(0.1, (p.x - b.x) / Math.max(1, b.w)), sy = Math.max(0.1, (p.y - b.y) / Math.max(1, b.h));
-      if (item.type === "text" || item.type === "number" || item.type === "image") {
+      if (item.type === "number" || item.type === "image") {
         const size = clamp(item.size * Math.max(sx, sy), 10, 160), ratio = size / item.size;
         this.items[drag.index] = { ...item, size, points: item.points.map(point => ({ x: b.x + (point.x - b.x) * ratio, y: b.y + (point.y - b.y) * ratio })) };
       } else this.items[drag.index] = { ...item, points: item.points.map(point => ({ x: b.x + (point.x - b.x) * sx, y: b.y + (point.y - b.y) * sy })) };
@@ -423,7 +430,7 @@ export class ImageAnnotatorModal extends Modal {
     if (this.tool !== "select") return this.recentGrab(p);
     if (this.spaceDown || this.panMode) return null;
     const selected = this.items[this.selected];
-    if (selected) {
+    if (selected && selected.type !== "text") {
       const b = bounds(selected, this.ctx);
       if (Math.hypot(p.x - b.x - b.w, p.y - b.y - b.h) < 12 / this.zoom) return "resize";
     }
@@ -435,9 +442,16 @@ export class ImageAnnotatorModal extends Modal {
     const item = this.items[index];
     if (!item || this.spaceDown || this.panMode || !MOVABLE.includes(item.type)) return null;
     const tolerance = 7 / this.zoom;
-    if (item.type === "text" || item.type === "image") {
+    if (item.type === "image") {
       const box = bounds(item, this.ctx);
       if (Math.hypot(p.x - box.x - box.w, p.y - box.y - box.h) < 12 / this.zoom) return "resize";
+    }
+    if (item.type === "text") {
+      // The left and right sides are taken hold of from just inside the box to a little outside it.
+      const box = bounds(item, this.ctx), inside = Math.min(6 / this.zoom, box.w / 3), outside = 10 / this.zoom;
+      if (p.y < box.y - tolerance || p.y > box.y + box.h + tolerance) return null;
+      if (p.x >= box.x + box.w - inside && p.x <= box.x + box.w + outside) return { l: false, r: true, t: false, b: false };
+      if (p.x <= box.x + inside && p.x >= box.x - outside) return { l: true, r: false, t: false, b: false };
     }
     if (item.type !== "rect" && item.type !== "highlight") return hitTest(item, p, this.ctx, tolerance) ? "move" : null;
     // The sides are grabbed from inside the shape and nothing outside it reacts (beyond a rectangle's own stroke),
@@ -672,8 +686,12 @@ export class ImageAnnotatorModal extends Modal {
       this.ctx.save(); this.ctx.strokeStyle = "#0891b2"; this.ctx.lineWidth = 1.5 / this.zoom;
       this.ctx.setLineDash([5 / this.zoom, 3 / this.zoom]); this.ctx.strokeRect(b.x, b.y, b.w, b.h);
       this.ctx.setLineDash([]); this.ctx.fillStyle = "#ffffff";
-      this.ctx.fillRect(b.x + b.w - handle / 2, b.y + b.h - handle / 2, handle, handle);
-      this.ctx.strokeRect(b.x + b.w - handle / 2, b.y + b.h - handle / 2, handle, handle); this.ctx.restore();
+      // A text has a handle on each side that sets its width; anything else has one in the corner that scales it.
+      for (const [x, y] of selected.type === "text" ? [[b.x, b.y + b.h / 2], [b.x + b.w, b.y + b.h / 2]] : [[b.x + b.w, b.y + b.h]]) {
+        this.ctx.fillRect(x - handle / 2, y - handle / 2, handle, handle);
+        this.ctx.strokeRect(x - handle / 2, y - handle / 2, handle, handle);
+      }
+      this.ctx.restore();
     }
   }
 
