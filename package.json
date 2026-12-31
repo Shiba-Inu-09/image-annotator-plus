@@ -1,6 +1,6 @@
 {
   "name": "obsidian-image-annotator-plus",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Annotate vault images and save flattened PNG derivatives.",
   "license": "MIT",

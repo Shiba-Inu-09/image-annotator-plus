@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.2
 
 - Link to a pasted picture from any note with `[[image.png#title]]`:
   following the link opens the picture behind the badge with that title, also
