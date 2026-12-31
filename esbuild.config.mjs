@@ -8,7 +8,7 @@ mkdirSync(outdir, { recursive: true });
 await esbuild.build({
   entryPoints: ["src/main.ts"],
   bundle: true,
-  external: ["obsidian"],
+  external: ["obsidian", "@codemirror/state", "@codemirror/view", "@codemirror/language"],
   format: "cjs",
   platform: "browser",
   target: "es2018",

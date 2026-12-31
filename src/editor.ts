@@ -234,7 +234,7 @@ export class ImageAnnotatorModal extends Modal {
     }
     iconButton(group, "image-plus", tr("粘贴图片", "Paste image"), () => void this.pasteFromClipboard());
     const settings = this.toolbar.createDiv({ cls: "vf-ia-settings-group" });
-    for (const color of ["#e11d48", "#facc15", "#16a34a", "#2563eb", "#111111", "#ffffff"]) {
+    for (const color of ["#ff5c5c", "#facc15", "#4ade80", "#60a5fa", "#111111", "#ffffff"]) {
       const swatch = settings.createEl("button", { cls: "vf-ia-swatch", attr: { type: "button", title: color, "aria-label": color } });
       swatch.style.setProperty("--swatch", color);
       swatch.dataset.color = color;

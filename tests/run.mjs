@@ -9,7 +9,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 
 const qa = resolve("work/qa");
 await mkdir(qa, { recursive: true });
-await build({ entryPoints: ["tests/browser.js"], bundle: true, platform: "browser", format: "iife", outfile: `${qa}/browser.js`, alias: { obsidian: resolve("tests/obsidian.js") }, logLevel: "silent" });
+await build({ entryPoints: ["tests/browser.js"], bundle: true, platform: "browser", format: "iife", outfile: `${qa}/browser.js`, alias: { obsidian: resolve("tests/obsidian.js"), "@codemirror/language": resolve("tests/language.js") }, logLevel: "silent" });
 const server = createServer(async (req, res) => {
   const paths = { "/": "tests/fixture.html", "/browser.js": `${qa}/browser.js`, "/styles.css": "styles.css" };
   if (!paths[req.url]) { res.writeHead(404).end(); return; }
@@ -109,8 +109,8 @@ try {
       await draw(tool, [500, 400], end ?? undefined);
       const drawn = (await items())[5];
       assert.equal(drawn.type, tool); assert.equal(drawn.color, "#facc15", tool);
-      await page.locator('[data-color="#16a34a"]').click();
-      assert.equal((await items())[5].color, "#16a34a", tool); assert.equal(await page.evaluate(() => editor.prefs.color), "#16a34a");
+      await page.locator('[data-color="#4ade80"]').click();
+      assert.equal((await items())[5].color, "#4ade80", tool); assert.equal(await page.evaluate(() => editor.prefs.color), "#4ade80");
       // Other styles only apply to what is drawn next.
       await page.getByLabel("线宽", { exact: true }).fill("9"); await page.getByLabel("线宽", { exact: true }).press("Enter");
       assert.equal((await items())[5].width, 4, tool); assert.equal(await page.evaluate(() => editor.prefs.width), 9);
@@ -143,7 +143,7 @@ try {
     assert.equal((await items()).length, 5);
   });
   await test("Sequential numbered markers and editable multi-line text", async () => {
-    await page.locator('[data-color="#e11d48"]').click();
+    await page.locator('[data-color="#ff5c5c"]').click();
     await draw("number", [390, 130]); await draw("number", [1080, 160]);
     await draw("text", [580, 300]);
     await page.locator("textarea").fill("检查导出结果\n确认编号与说明一致");
@@ -191,12 +191,12 @@ try {
     assert.deepEqual(await first(), [x1, y1, x2, y2]);
   });
   await test("Selected styles, undo and redo preserve object state", async () => {
-    await page.locator('[data-color="#2563eb"]').click();
-    assert.equal((await items())[0].color, "#2563eb");
+    await page.locator('[data-color="#60a5fa"]').click();
+    assert.equal((await items())[0].color, "#60a5fa");
     await page.getByRole("button", { name: "撤销", exact: true }).click();
-    assert.equal((await items())[0].color, "#e11d48");
+    assert.equal((await items())[0].color, "#ff5c5c");
     await page.getByRole("button", { name: "重做", exact: true }).click();
-    assert.equal((await items())[0].color, "#2563eb");
+    assert.equal((await items())[0].color, "#60a5fa");
   });
   await test("Selection resize handle and single-object deletion", async () => {
     await page.evaluate(() => { editor.selected = 0; editor.refresh(); });
@@ -264,7 +264,7 @@ try {
   await test("Reopening restores all editable objects and saved preferences", async () => {
     await open("sample-annotated.png"); assert.deepEqual(await items(), savedItems);
     assert.equal(await page.evaluate(() => editor.dirty()), false);
-    assert.equal(await page.evaluate(() => editor.prefs.color), "#2563eb");
+    assert.equal(await page.evaluate(() => editor.prefs.color), "#60a5fa");
   });
   await test("Last drawing tool is the default next time, across plugin reloads", async () => {
     // Text was the last drawing tool before the save; the select tool used afterwards is not remembered.
@@ -277,7 +277,7 @@ try {
       const invalid = new plugin.constructor(app); await invalid.onload(); state.invalid = invalid.tool; invalid.unload();
       pluginData = saved; return state;
     });
-    assert.deepEqual(reloaded, { tool: "text", color: "#2563eb", invalid: "rect" });
+    assert.deepEqual(reloaded, { tool: "text", color: "#60a5fa", invalid: "rect" });
   });
   await test("Copy file without unsaved changes copies the vault file itself", async () => {
     await page.getByRole("button", { name: "复制文件", exact: true }).click();
@@ -586,14 +586,14 @@ try {
     // A right-click offers the same as the button; on the outer picture's badge it also offers that badge's picture.
     await page.keyboard.press("Escape");
     await page.mouse.click(where.x, where.y, { button: "right" });
-    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["查看贴图「inner」", "标注贴图「inner」", "标注这张图片"]);
+    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["查看贴图「inner」", "标注贴图「inner」", "复制贴图「inner」的链接", "标注这张图片", "复制这张图片的链接"]);
     await page.mouse.click(...where.far, { button: "right" });
-    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["标注这张图片"]);
+    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["标注这张图片", "复制这张图片的链接"]);
     await page.mouse.click(where.x, where.y);
     await page.waitForFunction(() => document.querySelectorAll(".vf-ia-viewer").length === 2);
     await page.waitForTimeout(450);
     await page.locator(".vf-ia-viewer img").last().click({ button: "right" });
-    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["标注这张图片"]);
+    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["标注这张图片", "复制这张图片的链接"]);
     await page.evaluate(() => lastMenu.items[0].action());
     await page.waitForFunction(() => document.querySelectorAll(".vf-ia-viewer").length === 0 && document.querySelector(".vf-ia-status")?.textContent.includes(" · 0 "));
     const deep = await page.locator("canvas").boundingBox();
@@ -622,6 +622,128 @@ try {
     await page.waitForTimeout(300);
     assert.equal(await page.locator(".modal-container").count(), 0);
     await page.evaluate(() => document.getElementById("shown").remove());
+  });
+  await test("A [[image#title]] link opens the picture behind the badge with that title", async () => {
+    const title = await page.evaluate(async () => JSON.parse(await app.vault.read(app.vault.getAbstractFileByPath("renamed.png.annotator.json"))).items.find(item => item.type === "image" && item.text).text);
+    const copied = async name => {
+      await page.waitForFunction(text => notices.includes(`已复制链接：${text}`), `[[renamed.png#${name}]]`);
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `[[renamed.png#${name}]]`);
+      await page.evaluate(() => { notices.length = 0; return navigator.clipboard.writeText(""); });
+    };
+    // The title is matched whatever its case.
+    await page.evaluate(text => app.workspace.openLinkText(`renamed.png#${text.toUpperCase()}`, "note.md"), title);
+    await page.waitForSelector(".vf-ia-viewer img");
+    assert.equal(await page.locator(".vf-ia-viewer .modal-title").textContent(), title);
+    assert.deepEqual(await page.locator(".vf-ia-viewer img").evaluate(async image => { await image.decode(); return [image.naturalWidth, image.naturalHeight]; }), [2000, 1000]);
+    await page.getByRole("button", { name: "复制链接", exact: true }).click();
+    await copied(title);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator(".modal-container").count(), 0);
+    // A picture pasted inside another one, at any depth, is linked to in the same way and opens on its own.
+    for (const inner of ["inner", "deepest"]) {
+      await page.evaluate(text => app.workspace.openLinkText(`renamed.png#${text}`, "note.md"), inner);
+      await page.waitForSelector(".vf-ia-viewer img");
+      assert.equal(await page.locator(".vf-ia-viewer").count(), 1);
+      assert.equal(await page.locator(".vf-ia-viewer .modal-title").textContent(), inner);
+      await page.getByRole("button", { name: "复制链接", exact: true }).click();
+      await copied(inner);
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".modal-container").count(), 0);
+    }
+    assert.deepEqual(await page.evaluate(() => app.workspace.followed), []);
+    // Any other link is followed as usual: no such title, no title at all, or not an annotated image.
+    for (const link of ["renamed.png#no such badge", "renamed.png", "note.md#heading"]) await page.evaluate(text => app.workspace.openLinkText(text, "note.md"), link);
+    assert.deepEqual(await page.evaluate(() => app.workspace.followed), ["renamed.png#no such badge", "renamed.png", "note.md#heading"]);
+    assert.equal(await page.locator(".modal-container").count(), 0);
+  });
+  await test("A right-click on a badge of an image in a note offers a link to its picture", async () => {
+    const badge = await page.evaluate(async () => {
+      const file = app.vault.getAbstractFileByPath("renamed.png");
+      const saved = JSON.parse(await app.vault.read(app.vault.getAbstractFileByPath("renamed.png.annotator.json")));
+      const item = saved.items.find(candidate => candidate.type === "image" && candidate.text);
+      const image = document.body.createEl("img", { attr: { id: "shown", "data-path": "renamed.png", style: "position:fixed;left:20px;top:30px;width:600px;z-index:99" } });
+      image.src = URL.createObjectURL(new Blob([await app.vault.readBinary(file)], { type: "image/png" }));
+      await image.decode();
+      return { ...api.model.bounds(item, document.createElement("canvas").getContext("2d")), title: item.text };
+    });
+    const spot = [20 + (badge.x + badge.w * 0.7) / 2, 30 + (badge.y + badge.h * 0.7) / 2], copy = `复制贴图「${badge.title}」的链接`;
+    // What a menu that Obsidian builds for the image holds after the right-click, in a note and in the file list.
+    const built = () => page.evaluate(() => {
+      const { Menu } = api.obsidian, file = app.vault.getAbstractFileByPath("renamed.png");
+      return ["link-context-menu", "file-explorer-context-menu"].map(source => {
+        const menu = new Menu();
+        menu.addItem(item => item.setTitle("Open"));
+        app.workspace.trigger("file-menu", menu, file, source);
+        menu.showAtPosition({ x: 0, y: 0 });
+        return menu.shown;
+      });
+    });
+    await page.mouse.move(...spot); await page.waitForTimeout(200);
+    await page.mouse.click(...spot, { button: "right" });
+    assert.deepEqual(await page.evaluate(() => { window.own = lastMenu; return [own.shown, !!own.hidden]; }), [["标注图片", copy], false]);
+    // Obsidian may have a menu of its own for the image, with the same commands in it. The one from here then gives
+    // way, so that they are not there twice: it is closed if Obsidian's comes after it, and not shown if it came first.
+    assert.deepEqual(await built(), [["标注图片", copy, "Open"], ["Open", "标注图片"]]);
+    assert.equal(await page.evaluate(() => own.hidden), true);
+    await page.evaluate(() => { notices.length = 0; own.items[1].action(); });
+    await page.waitForFunction(text => notices.includes(`已复制链接：${text}`), `[[renamed.png#${badge.title}]]`);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `[[renamed.png#${badge.title}]]`);
+    await page.evaluate(() => {
+      window.native = event => {
+        const menu = new api.obsidian.Menu();
+        menu.addItem(item => item.setTitle("Open"));
+        app.workspace.trigger("file-menu", menu, app.vault.getAbstractFileByPath("renamed.png"), "link-context-menu");
+        menu.showAtPosition({ x: event.clientX, y: event.clientY });
+        window.nativeMenu = menu;
+      };
+      document.getElementById("shown").addEventListener("contextmenu", native);
+    });
+    await page.mouse.click(...spot, { button: "right" });
+    assert.deepEqual(await page.evaluate(() => [lastMenu === nativeMenu, nativeMenu.shown]), [true, ["标注图片", copy, "Open"]]);
+    await page.evaluate(() => document.getElementById("shown").removeEventListener("contextmenu", native));
+    // Elsewhere on the image there is no picture to link to.
+    await page.mouse.click(30, 40, { button: "right" });
+    assert.deepEqual(await page.evaluate(() => lastMenu.shown), ["标注图片"]);
+    assert.deepEqual(await built(), [["标注图片", "Open"], ["Open", "标注图片"]]);
+    await page.evaluate(() => document.getElementById("shown").remove());
+  });
+  await test("A link to a pasted picture shows the picture's title only", async () => {
+    // In a rendered note Obsidian writes "image > title" as the text of the link; a link given other text keeps it.
+    const rendered = await page.evaluate(() => {
+      const el = document.createElement("div");
+      el.innerHTML = [
+        '<a class="internal-link" data-href="Pasted image 1-annotated.png#ADC 定义">Pasted image 1-annotated.png &gt; ADC 定义</a>',
+        '<a class="internal-link" data-href="a.png#one|two">shown</a>', '<a class="internal-link" data-href="a.png#one">my own text</a>',
+        '<a class="internal-link" data-href="note#heading">note &gt; heading</a>', '<a class="internal-link" data-href="a.png">a.png</a>',
+        '<a class="internal-link" data-href="dir/b.JPG#x#y">dir/b.JPG &gt; x &gt; y</a>'
+      ].join("");
+      for (const process of plugin.postProcessors) process(el);
+      return [...el.querySelectorAll("a")].map(link => link.textContent);
+    });
+    assert.deepEqual(rendered, ["ADC 定义", "shown", "my own text", "note > heading", "a.png", "x > y"]);
+    // In the editor the path and the # are hidden, except where the cursor is, in code, and outside live preview.
+    const shown = await page.evaluate(() => {
+      const { EditorView } = api.view, { EditorState, Compartment } = api.state, mode = new Compartment();
+      const lines = ["see [[Pasted image 1-annotated.png#ADC 定义]] and [[a.png#b|c]] and ![[a.png#b]]", "[[note#heading]] [[a.png]] [[x.webp#one]][[y.gif#two]]", "    [[a.png#in code]]", "last"];
+      const host = document.body.createDiv();
+      const editor = new EditorView({ parent: host, state: EditorState.create({ doc: lines.join("\n"), extensions: [mode.of(api.obsidian.editorLivePreviewField), plugin.editorExtensions] }) });
+      const text = () => [...host.querySelectorAll(".cm-line")].map(line => line.textContent);
+      const result = {};
+      editor.focus();
+      editor.dispatch({ selection: { anchor: editor.state.doc.length } }); result.away = text();
+      editor.dispatch({ selection: { anchor: 10 } }); result.inside = text()[0];
+      editor.dispatch({ selection: { anchor: 0, head: editor.state.doc.line(2).to } }); result.selected = text().slice(0, 2);
+      editor.dispatch({ selection: { anchor: editor.state.doc.length } });
+      editor.dispatch({ changes: { from: editor.state.doc.length, insert: " [[z.bmp#new]] " } }); result.typed = text()[3];
+      editor.dispatch({ effects: mode.reconfigure([]) }); result.source = text()[0];
+      editor.destroy(); host.remove();
+      return result;
+    });
+    assert.deepEqual(shown.away, ["see [[ADC 定义]] and [[a.png#b|c]] and ![[a.png#b]]", "[[note#heading]] [[a.png]] [[one]][[two]]", "    [[a.png#in code]]", "last"]);
+    assert.equal(shown.inside, "see [[Pasted image 1-annotated.png#ADC 定义]] and [[a.png#b|c]] and ![[a.png#b]]");
+    assert.deepEqual(shown.selected, ["see [[Pasted image 1-annotated.png#ADC 定义]] and [[a.png#b|c]] and ![[a.png#b]]", "[[note#heading]] [[a.png]] [[x.webp#one]][[y.gif#two]]"]);
+    assert.equal(shown.typed, "last [[new]] ");
+    assert.equal(shown.source, "see [[Pasted image 1-annotated.png#ADC 定义]] and [[a.png#b|c]] and ![[a.png#b]]");
   });
   await test("Annotate image is listed first in the menu of an image in a note", async () => {
     const result = await page.evaluate(() => {

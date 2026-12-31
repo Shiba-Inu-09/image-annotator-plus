@@ -7,6 +7,8 @@ export const drawTool = (value: unknown): DrawTool => DRAW_TOOLS.find(tool => to
 // small badge with an optional title; the picture itself is opened from the badge at full size.
 export type ItemType = DrawTool | "image";
 export const ASSET_ID = /^[a-f0-9]{64}$/;
+// A badge title as it is written after the # of a [[image#title]] link: without the characters that mean something there.
+export const linkTitle = (title: string): string => title.replace(/[#^|[\]\\]/g, " ").replace(/\s+/g, " ").trim();
 export interface Item {
   type: ItemType;
   color: string;
@@ -19,7 +21,7 @@ export interface Item {
   image?: string;
 }
 export interface Preferences { color: string; width: number; size: number }
-export const defaults: Preferences = { color: "#e11d48", width: 4, size: 32 };
+export const defaults: Preferences = { color: "#ff5c5c", width: 4, size: 32 };
 export const clone = (items: Item[]): Item[] => items.map(item => ({ ...item, points: item.points.map(p => ({ ...p })) }));
 export const clamp = (n: number, min: number, max: number): number => Math.max(min, Math.min(max, n));
 

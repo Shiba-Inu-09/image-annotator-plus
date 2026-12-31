@@ -1,9 +1,11 @@
-import { Menu, MenuItem, Notice, Plugin, TFile, normalizePath } from "obsidian";
+import { editorLivePreviewField, Menu, MenuItem, Notice, Plugin, TFile, normalizePath } from "obsidian";
+import { syntaxTree } from "@codemirror/language";
 import { ImageAnnotatorModal } from "./editor";
+import { pictureLinkTitles, showPictureTitles } from "./links";
 import { EmbedContext } from "./embeds";
-import { defaults, DrawTool, drawTool, hitTest, Item, Point, preferences, Preferences } from "./model";
-import { parseDocument, replacePicture, SIDECAR } from "./storage";
-import { innerBadges, PictureModal, size, Size, tr } from "./ui";
+import { defaults, DrawTool, drawTool, hitTest, Item, linkTitle, Point, preferences, Preferences } from "./model";
+import { AnnotationDocument, findBadge, parseDocument, Place, replacePicture, SIDECAR } from "./storage";
+import { copyLinkLabel, innerBadges, PictureModal, size, Size, tr } from "./ui";
 
 interface ImageConverterMenuOwner { addAnnotateImageMenuItem: (...args: unknown[]) => unknown }
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp"]);
@@ -27,6 +29,10 @@ export default class ImageAnnotatorPlugin extends Plugin {
   // Where the button went down on an image in a note; that position is the one that counts for the click, because
   // the editor may move the image when the press puts the cursor on it.
   private press: (Spot & { time: number }) | null = null;
+  // The last right-click on an image in a note. Obsidian fills its own menu for the image without the event, so what
+  // was under the pointer is kept here. own is the menu shown from here, for when Obsidian has none; native says
+  // that Obsidian built one, and then the one from here must not be there as well.
+  private rightClick: { time: number; path: string; image: HTMLImageElement; spot: Spot | null; native: boolean; own: Menu | null } | null = null;
   private opening = false;
   // The image in a note that shows a hand because the pointer is over one of its badges.
   private hovered: HTMLElement | null = null;
@@ -44,11 +50,19 @@ export default class ImageAnnotatorPlugin extends Plugin {
     this.tool = drawTool(stored?.tool);
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file, source) => {
       if (!(file instanceof TFile) || !isImageFile(file)) return;
+      const inNote = !LIST_MENUS.has(source), click = inNote ? this.clickOn(file) : null;
+      // Obsidian's menu may be built before or after the one from here is shown; either way only Obsidian's stays.
+      if (click) { click.native = true; click.own?.hide(); click.own = null; }
       menu.addItem(item => {
-        item.setTitle(tr("标注图片", "Annotate image")).setIcon("square-dashed").onClick(() => this.openAnnotator(file));
-        if (!LIST_MENUS.has(source)) this.putFirst(menu, item);
+        item.setTitle(tr("标注图片", "Annotate image")).setIcon("square-dashed").onClick(() => this.openAnnotator(file, click?.image));
+        if (inNote) this.putFirst(menu, item);
       });
+      if (inNote) this.addCopyLink(menu, file, true);
     }));
+    this.registerDomEvent(window, "contextmenu", event => {
+      const image = this.resolveImageElement(event.target), file = image && this.resolveImageFile(image);
+      this.rightClick = image && file ? { time: Date.now(), path: file.path, image, spot: this.spot(event), native: false, own: null } : null;
+    }, true);
     // A picture badge on an annotated image opens from the note itself, on a click.
     for (const name of GUARDED) this.registerDomEvent(window, name, event => this.guardBadge(event), true);
     this.registerDomEvent(window, "pointermove", event => this.hoverBadge(event), true);
@@ -60,10 +74,15 @@ export default class ImageAnnotatorPlugin extends Plugin {
       if (!file) return;
       // Image Converter owns its own menu; its hook below appends our command.
       if (this.imageConverterMenuOwner) return;
+      // Where Obsidian has a menu of its own for the image, the commands are in it already.
+      const click = this.clickOn(file);
+      if (click?.native) return;
       event.preventDefault();
       const menu = new Menu();
       menu.addItem(item => item.setTitle(tr("标注图片", "Annotate image")).setIcon("square-dashed").onClick(() => this.openAnnotator(file, image)));
+      this.addCopyLink(menu, file);
       menu.showAtPosition({ x: event.clientX, y: event.clientY });
+      if (click) click.own = menu;
     });
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       if (!(file instanceof TFile) || !isImageFile(file)) return;
@@ -75,6 +94,14 @@ export default class ImageAnnotatorPlugin extends Plugin {
         console.error("Image Annotator: could not move annotation data", error);
         new Notice(tr("图片已移动，但标注数据移动失败。", "Image moved, but annotation data could not be moved."));
       });
+    }));
+    this.patchLinks();
+    // A link to a pasted picture shows the picture's title only, in a rendered note and in the editor.
+    this.registerMarkdownPostProcessor(el => showPictureTitles(el));
+    this.registerEditorExtension(pictureLinkTitles({
+      live: state => state.field(editorLivePreviewField, false) === true,
+      // Obsidian names each piece of the text after the classes it gives it; where that cannot be read, nothing is taken for code.
+      code: (state, pos) => { try { return /code|comment|math|frontmatter/i.test(syntaxTree(state).resolveInner(pos, 1).type.name); } catch { return false; } }
     }));
     this.ensureImageConverterMenuIntegration();
     this.registerInterval(window.setInterval(() => this.ensureImageConverterMenuIntegration(), 2000));
@@ -241,33 +268,96 @@ export default class ImageAnnotatorPlugin extends Plugin {
     if (event.type === "mousedown" || event.type === "dblclick") event.preventDefault();
   }
 
+  // A [[image#title]] link opens the picture behind the badge with that title instead of the image file. Every way of
+  // following a link ends in the workspace's openLinkText, so that is where such links are picked out.
+  private patchLinks(): void {
+    const workspace = this.app.workspace as unknown as { openLinkText?: (...args: unknown[]) => Promise<void> }, original = workspace.openLinkText;
+    if (typeof original !== "function") return;
+    let live = true;
+    const patched = async (...args: unknown[]): Promise<void> => {
+      const [linktext, sourcePath] = args;
+      if (live && typeof linktext === "string" && await this.openLinkedPicture(linktext, typeof sourcePath === "string" ? sourcePath : "").catch(() => false)) return;
+      await original.call(workspace, ...args);
+    };
+    workspace.openLinkText = patched;
+    // If something else wrapped the function since, it cannot be put back; it then only passes links on.
+    this.register(() => { live = false; if (workspace.openLinkText === patched) workspace.openLinkText = original; });
+  }
+
+  private async openLinkedPicture(linktext: string, sourcePath: string): Promise<boolean> {
+    const at = linktext.indexOf("#"), wanted = at < 0 ? "" : linkTitle(linktext.slice(at + 1)).toLowerCase();
+    if (!wanted) return false;
+    const file = this.app.metadataCache.getFirstLinkpathDest(linktext.slice(0, at), sourcePath);
+    if (!file || !isImageFile(file)) return false;
+    return this.openPicture(file, saved => findBadge(saved, title => linkTitle(title).toLowerCase() === wanted));
+  }
+
+  // A right-click on a badge of an image in a note also offers a link to the badge's picture, below Annotate image
+  // when that one is put first. The badges are known by then: they are read when the pointer reaches the image.
+  // The right-click a menu for this image belongs to: the last one, if it was on the image a moment ago.
+  private clickOn(file: TFile): ImageAnnotatorPlugin["rightClick"] {
+    const click = this.rightClick;
+    return click && Date.now() - click.time < 1000 && click.path === file.path ? click : null;
+  }
+
+  private addCopyLink(menu: Menu, file: TFile, first = false): void {
+    const at = this.clickOn(file)?.spot, list = at ? this.badgesOf(file) : [];
+    const badge = at && Array.isArray(list) ? this.badgeAt(list, at) : undefined;
+    if (badge) menu.addItem(item => {
+      item.setTitle(copyLinkLabel(badge.item.text ?? "")).setIcon("link").onClick(() => this.copyLink(file, badge.item.text ?? ""));
+      if (first) this.putFirst(menu, item);
+    });
+  }
+
+  private copyLink(file: TFile, title: string): void {
+    const name = linkTitle(title);
+    if (!name) { new Notice(tr("这个贴图还没有标题：请先在标注界面给它加上标题，链接靠标题找到它。", "This picture has no title yet: give it one in the editor first, as the link finds it by title.")); return; }
+    // Written once: the title after the # is also what the link shows, see links.ts.
+    const link = `[[${this.app.metadataCache.fileToLinktext(file, this.app.workspace.getActiveFile()?.path ?? "", false)}#${name}]]`;
+    void navigator.clipboard.writeText(link).then(() => new Notice(tr(`已复制链接：${link}`, `Copied link: ${link}`)), (error: unknown) => {
+      console.error("Image Annotator: clipboard failed", error); new Notice(tr("复制失败，请检查剪贴板权限", "Copy failed; check clipboard permissions"));
+    });
+  }
+
   private async openBadge(spot: Spot): Promise<void> {
+    const badge = this.badgeAt(await this.badgesOf(spot.file), spot);
+    if (badge) await this.openPicture(spot.file, () => ({ parent: null, index: badge.index }));
+  }
+
+  // Shows the picture behind one badge of an annotated image, chosen from what is saved; says whether it did.
+  private async openPicture(file: TFile, pick: (saved: AnnotationDocument) => Place | null): Promise<boolean> {
     try {
-      const badge = this.badgeAt(await this.badgesOf(spot.file), spot);
-      const sidecar = this.app.vault.getAbstractFileByPath(spot.file.path + SIDECAR);
-      if (!badge || !(sidecar instanceof TFile)) return;
-      const saved = parseDocument(await this.app.vault.read(sidecar)), item = saved.items[badge.index], id = item?.image ?? "", data = saved.assets?.[id];
-      if (item?.type !== "image" || !data) return;
+      const sidecar = this.app.vault.getAbstractFileByPath(file.path + SIDECAR);
+      if (!(sidecar instanceof TFile)) return false;
+      const saved = parseDocument(await this.app.vault.read(sidecar)), place = pick(saved);
+      const badgeIn = (parent: string | null, at: number): Item | undefined => {
+        const found = (parent === null ? saved.items : saved.layers?.[parent]?.items)?.[at];
+        return found?.type === "image" ? found : undefined;
+      };
+      const item = place ? badgeIn(place.parent, place.index) : undefined, id = item?.image ?? "", data = saved.assets?.[id];
+      if (!place || !item || !data) return false;
       // Only the annotation file changes: the image in the note still shows the same badge.
-      const annotate = (parent: string | null, index: number): void => {
-        const inside = parent === null ? item : saved.layers?.[parent]?.items[index], picture = inside?.image ?? "", shown = saved.assets?.[picture];
+      const annotate = (parent: string | null, at: number): void => {
+        const inside = badgeIn(parent, at), picture = inside?.image ?? "", shown = saved.assets?.[picture];
         if (!inside || !shown) return;
         const layer = saved.layers?.[picture] ?? { baseImage: shown, items: [] };
-        new ImageAnnotatorModal(this.app, spot.file, null, this, {
+        new ImageAnnotatorModal(this.app, file, null, this, {
           title: inside.text ?? "", baseImage: layer.baseImage, items: layer.items, assets: Object.entries(saved.assets ?? {}), layers: Object.entries(saved.layers ?? {}),
           save: async result => {
-            await this.app.vault.process(sidecar, text => JSON.stringify(replacePicture(parseDocument(text), parent, index, picture, result)));
+            await this.app.vault.process(sidecar, text => JSON.stringify(replacePicture(parseDocument(text), parent, at, picture, result)));
             this.badges.delete(sidecar.path);
             new Notice(tr("贴图标注已保存", "Picture annotations saved"));
           }
         }).open();
       };
-      const source = { asset: (inner: string) => saved.assets?.[inner], items: (inner: string) => saved.layers?.[inner]?.items, annotate };
-      const viewer: PictureModal = new PictureModal(this.app, item.text ?? "", data, () => undefined, () => annotate(null, badge.index), innerBadges(this.app, id, source, () => viewer.close()));
+      const source = { asset: (inner: string) => saved.assets?.[inner], items: (inner: string) => saved.layers?.[inner]?.items, annotate, link: (title: string) => this.copyLink(file, title) };
+      const viewer: PictureModal = new PictureModal(this.app, item.text ?? "", data, () => undefined, () => annotate(place.parent, place.index), innerBadges(this.app, id, source, () => viewer.close()), () => this.copyLink(file, item.text ?? ""));
       viewer.open();
+      return true;
     } catch (error) {
       console.error("Image Annotator: could not open the picture", error);
       new Notice(tr("无法打开这张贴图：标注文件已变化或损坏。", "Could not open this picture: the annotation file changed or is invalid."));
+      return false;
     }
   }
 
@@ -286,6 +376,7 @@ export default class ImageAnnotatorPlugin extends Plugin {
           item.setTitle(tr("标注图片", "Annotate image")).setIcon("square-dashed").onClick(() => this.openAnnotator(file, image));
           this.putFirst(menu, item);
         });
+        if (file) this.addCopyLink(menu, file, true);
       }
       return result;
     };

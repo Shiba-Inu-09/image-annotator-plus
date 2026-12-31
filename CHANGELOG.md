@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Link to a pasted picture from any note with `[[image.png#title]]`:
+  following the link opens the picture behind the badge with that title, also
+  when it is pasted inside another picture. The link shows only the title, in
+  reading view and in live preview, unless it is given other text after a `|`.
+- **Copy link** in the picture viewer writes the link. So does a right-click on
+  a badge, on an image in a note or in the picture viewer.
+- Brighter default red, green, and blue swatches, for dark backgrounds.
+- Fixed: right-clicking an image in a note could show the plugin's commands
+  twice, in Obsidian's menu and in a second menu next to it.
+
 ## 1.0.1
 
 - With a picture badge selected, **Replace picture** swaps the picture behind

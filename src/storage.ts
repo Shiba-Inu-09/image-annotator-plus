@@ -15,6 +15,8 @@ export function pictureIds(items: Item[], layerOf: (id: string) => Layer | undef
   visit(items);
   return found;
 }
+// A badge: the item at index on the image itself (parent null) or inside the annotated picture with the id parent.
+export interface Place { parent: string | null; index: number }
 export interface AnnotationDocument {
   version: 1;
   sourcePath: string;
@@ -72,6 +74,21 @@ export function replacePicture(document: AnnotationDocument, parent: string | nu
   const assets = keep({ ...document.assets, ...picture.assets, [picture.id]: picture.data });
   const layers = keep(Object.fromEntries(everyLayer));
   return { ...document, items, assets, layers: Object.keys(layers).length ? layers : undefined };
+}
+
+// Where the badge with a wanted title is: on the image itself if one is there, otherwise inside the pictures behind
+// its badges, the outermost first.
+export function findBadge(document: AnnotationDocument, wanted: (title: string) => boolean): Place | null {
+  const seen = new Set<string>(), queue: Array<{ parent: string | null; items: Item[] }> = [{ parent: null, items: document.items }];
+  for (let i = 0; i < queue.length; i++) {
+    const { parent, items } = queue[i], index = items.findIndex(item => item.type === "image" && wanted(item.text ?? ""));
+    if (index >= 0) return { parent, index };
+    for (const item of items) {
+      const id = item.type === "image" ? item.image ?? "" : "", layer = document.layers?.[id];
+      if (layer && !seen.has(id)) { seen.add(id); queue.push({ parent: id, items: layer.items }); }
+    }
+  }
+  return null;
 }
 
 export async function readDocument(app: App, file: TFile, bytes: ArrayBuffer): Promise<AnnotationDocument | null> {

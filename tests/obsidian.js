@@ -1,4 +1,8 @@
 import { createElement, icons } from "lucide";
+import { StateField } from "@codemirror/state";
+
+// Whether the editor is in live preview; a test switches it by reconfiguring the editor.
+export const editorLivePreviewField = StateField.define({ create: () => true, update: value => value });
 
 export function installDom() {
   window.createEl = tag => document.createElement(tag);
@@ -72,11 +76,15 @@ export class Plugin extends Component {
   registerEvent(event) { this.register(event); }
   registerInterval(id) { this.register(() => clearInterval(id)); }
   addCommand(command) { this.command = command; }
+  postProcessors = []; editorExtensions = [];
+  registerMarkdownPostProcessor(callback) { this.postProcessors.push(callback); }
+  registerEditorExtension(extension) { this.editorExtensions.push(extension); }
 }
 export class Menu {
   items = []; sections = ["open", "", "danger"]; shown = null;
   addItem(callback) { const item = { section: "", setTitle(title) { item.title = title; return item; }, setIcon() { return item; }, onClick(fn) { item.action = fn; return item; } }; this.items.push(item); callback(item); return this; }
   showAtPosition() { this.shown = this.items.map(item => item.title); window.lastMenu = this; }
+  hide() { this.hidden = true; return this; }
 }
 
 export function createApp() {
@@ -108,7 +116,7 @@ export function createApp() {
     on
   };
   app.fileManager = { trashFile: file => app.vault.trash(file) };
-  app.workspace = { getActiveFile: () => app.activeFile ?? null, on, trigger: emit, iterateAllLeaves() {} };
+  app.workspace = { getActiveFile: () => app.activeFile ?? null, on, trigger: emit, iterateAllLeaves() {}, followed: [], async openLinkText(link) { this.followed.push(link); } };
   app.metadataCache = {
     fileToLinktext: file => file.path,
     getFirstLinkpathDest(link) {
